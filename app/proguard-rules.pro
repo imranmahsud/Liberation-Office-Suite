@@ -1,0 +1,5 @@
+-dontwarn java.awt.**
+-dontwarn javax.imageio.**
+-dontwarn org.apache.poi.**
+-keep class org.apache.poi.** { *; }
+-keep class com.liberation.office.** { *; }

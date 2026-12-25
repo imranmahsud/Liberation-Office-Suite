@@ -1,0 +1,24 @@
+# Gradle & Kotlin caches
+.gradle/
+.kotlin/
+build/
+app/build/
+
+# Local environment & signing secrets
+local.properties
+keystore.properties
+keystore/*.jks
+keystore/*.keystore
+
+# Built APK binaries (published via GitHub Releases)
+release/*.apk
+
+# IDE & OS artifacts
+.idea/
+*.iml
+*.hprof
+.DS_Store
+Thumbs.db
+
+# Keep Gradle Wrapper JAR
+!gradle/wrapper/gradle-wrapper.jar

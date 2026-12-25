@@ -1,0 +1,644 @@
+package com.liberation.office.tabulator
+
+import android.app.Activity
+import android.content.res.Configuration
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.liberation.office.core.*
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TabulatorScreen(
+    viewModel: TabulatorViewModel,
+    onBackToHub: () -> Unit
+) {
+    val context = LocalContext.current
+    val activity = context as Activity
+    val autoRotate by AutoRotateController.autoRotateEnabled.collectAsState()
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val viewportState = rememberFixedPageViewportState(ViewportFitMode.FIT_PAGE)
+
+    val sheet = viewModel.workbook.activeSheet
+    val pageSetup = sheet.printSetup.pageSetup
+    val activeStyle = sheet.cells[viewModel.selStart]?.style ?: CellStyleSpec()
+    val pages = remember(sheet) { SheetPaginator.paginateSheet(sheet) }
+
+    var isEditMode by remember { mutableStateOf(false) }
+    var isToolsExpanded by remember { mutableStateOf(false) }
+    var isChromeHidden by remember { mutableStateOf(false) }
+    var isRibbonExpanded by remember { mutableStateOf(true) }
+    var currentPageIndex by remember { mutableIntStateOf(0) }
+    LaunchedEffect(viewModel.workbook.title, viewModel.workbook.activeSheetIndex) { currentPageIndex = 0 }
+
+    var showSheetSwitcher by remember { mutableStateOf(false) }
+    var showHiddenSheets by remember { mutableStateOf(false) }
+    var showPageSetup by remember { mutableStateOf(false) }
+    var showFileMenu by remember { mutableStateOf(false) }
+    var showFindDialog by remember { mutableStateOf(false) }
+    var showChartDialog by remember { mutableStateOf(false) }
+    var showSizeDialog by remember { mutableStateOf(false) }
+    var showCondDialog by remember { mutableStateOf(false) }
+    var rangeSelectMode by remember { mutableStateOf(false) }
+    var activeRibbonTab by remember { mutableIntStateOf(0) }
+
+    val openLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.loadFromUri(context, uri)
+    }
+    val saveAsXlsxLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    ) { uri -> if (uri != null) viewModel.saveInPlaceOrInternal(context, uri, "xlsx") }
+    val saveAsXlsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/vnd.ms-excel")
+    ) { uri -> if (uri != null) viewModel.saveInPlaceOrInternal(context, uri, "xls") }
+
+    val pagePillLabel = "${sheet.name.trim().take(10)} · ${(currentPageIndex + 1).coerceAtMost(pages.size)}/${pages.size} ▾"
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(LiberationColors.SlateBg)
+    ) {
+        if (!isChromeHidden) {
+            CollapsibleTopChrome(
+                title = viewModel.workbook.title + if (viewModel.isDirty) " *" else "",
+                accentColor = LiberationColors.TabulatorAccent,
+                pillText = pagePillLabel,
+                isToolsExpanded = isToolsExpanded,
+                onBackToHub = onBackToHub,
+                onPillClick = { showSheetSwitcher = true },
+                onToggleTools = { isToolsExpanded = !isToolsExpanded },
+                onCollapseToFullscreen = {
+                    isChromeHidden = true
+                    isToolsExpanded = false
+                },
+                collapsibleContent = {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ChromeToolChip(
+                            label = if (isEditMode) "Edit: ON" else "Edit",
+                            selected = isEditMode,
+                            accentColor = LiberationColors.TabulatorAccent
+                        ) {
+                            isEditMode = !isEditMode
+                            if (isEditMode) isRibbonExpanded = true
+                        }
+                        AutoRotatePill(
+                            autoRotateEnabled = autoRotate,
+                            isLandscapeNow = isLandscape,
+                            onToggleAutoRotate = { AutoRotateController.toggleAutoRotate(activity) },
+                            onFlipLockedOrientation = { AutoRotateController.flipLockedOrientation(activity) }
+                        )
+                        ChromeToolChip(
+                            label = viewportState.fitMode.label,
+                            selected = viewportState.fitMode == ViewportFitMode.FIT_WIDTH,
+                            accentColor = LiberationColors.TabulatorAccent
+                        ) {
+                            val next = if (viewportState.fitMode == ViewportFitMode.FIT_PAGE) {
+                                ViewportFitMode.FIT_WIDTH
+                            } else ViewportFitMode.FIT_PAGE
+                            viewportState.resetToFit(next)
+                        }
+                        ChromeToolChip(
+                            label = if (viewModel.viewMode == TabulatorViewMode.A4_PAGE_LAYOUT) "Page View" else "Full Grid",
+                            selected = viewModel.viewMode == TabulatorViewMode.CONTINUOUS_GRID,
+                            accentColor = LiberationColors.TabulatorAccent
+                        ) {
+                            viewModel.viewMode = if (viewModel.viewMode == TabulatorViewMode.A4_PAGE_LAYOUT) {
+                                TabulatorViewMode.CONTINUOUS_GRID
+                            } else TabulatorViewMode.A4_PAGE_LAYOUT
+                        }
+                        PageFormatBadge(
+                            pageSetup = pageSetup,
+                            zoomPercent = (viewportState.userZoomMultiplier * 100).roundToInt(),
+                            onClick = { showPageSetup = true }
+                        )
+                        UndoRedoButtons(
+                            canUndo = viewModel.canUndo,
+                            canRedo = viewModel.canRedo,
+                            onUndo = { viewModel.undo() },
+                            onRedo = { viewModel.redo() }
+                        )
+                        Box {
+                            ChromeToolChip(label = "File ▾", selected = showFileMenu, accentColor = LiberationColors.TabulatorAccent) {
+                                showFileMenu = true
+                            }
+                            DropdownMenu(expanded = showFileMenu, onDismissRequest = { showFileMenu = false }) {
+                                DropdownMenuItem(text = { Text("New A4 Portrait Workbook") }, onClick = {
+                                    showFileMenu = false; viewModel.newBlankWorkbook()
+                                })
+                                DropdownMenuItem(text = { Text("Open (.xlsx / .xls / .csv)") }, onClick = {
+                                    showFileMenu = false; openLauncher.launch(arrayOf("*/*"))
+                                })
+                                DropdownMenuItem(text = { Text("Save") }, onClick = {
+                                    showFileMenu = false; viewModel.saveInPlaceOrInternal(context)
+                                })
+                                DropdownMenuItem(text = { Text("Save As .xlsx") }, onClick = {
+                                    showFileMenu = false; saveAsXlsxLauncher.launch(viewModel.workbook.title.substringBeforeLast('.') + ".xlsx")
+                                })
+                                DropdownMenuItem(text = { Text("Save As .xls (Legacy Binary)") }, onClick = {
+                                    showFileMenu = false; saveAsXlsLauncher.launch(viewModel.workbook.title.substringBeforeLast('.') + ".xls")
+                                })
+                                DropdownMenuItem(text = { Text("Export A4 Vector PDF") }, onClick = {
+                                    showFileMenu = false
+                                    val pdf = viewModel.exportPdfBytes()
+                                    val name = viewModel.workbook.title.substringBeforeLast('.') + ".pdf"
+                                    DocumentIoManager.shareFile(context, name, "application/pdf", pdf)
+                                })
+                                DropdownMenuItem(text = { Text("Page Setup (A4 / Margins)") }, onClick = {
+                                    showFileMenu = false; showPageSetup = true
+                                })
+                                DropdownMenuItem(text = { Text("Find & Replace") }, onClick = {
+                                    showFileMenu = false; showFindDialog = true
+                                })
+                            }
+                        }
+                    }
+                }
+            )
+        }
+
+        // Formula bar only when Edit Mode is ON
+        if (isEditMode && !isChromeHidden) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF0F172A))
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF1E293B))
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = if (viewModel.selStart == viewModel.selEnd) viewModel.selStart.toA1()
+                        else "${viewModel.selStart.toA1()}:${viewModel.selEnd.toA1()}",
+                        color = LiberationColors.TabulatorAccent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Text("fx", color = Color(0xFF94A3B8), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Spacer(Modifier.width(6.dp))
+                BasicTextField(
+                    value = viewModel.formulaBarText,
+                    onValueChange = { viewModel.formulaBarText = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = Color.White, fontSize = 12.sp),
+                    cursorBrush = SolidColor(LiberationColors.TabulatorAccent),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        viewModel.commitCellInput(viewModel.formulaBarText)
+                    }),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF1E293B))
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                )
+                IconButton(
+                    onClick = { viewModel.commitCellInput(viewModel.formulaBarText) },
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(Icons.Default.Check, contentDescription = "Apply", tint = LiberationColors.TabulatorAccent, modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = { isRibbonExpanded = !isRibbonExpanded },
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isRibbonExpanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+                        contentDescription = "Toggle Ribbon",
+                        tint = Color(0xFFCBD5E1),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+
+        // Main document viewport: takes 100% of remaining screen space
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .then(
+                    if (!isEditMode || !isRibbonExpanded || isChromeHidden) {
+                        Modifier.windowInsetsPadding(
+                            WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+                        )
+                    } else {
+                        Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                    }
+                )
+        ) {
+            FixedPageViewportContainer(
+                pageSetup = pageSetup,
+                state = viewportState,
+                showRuler = isEditMode && viewModel.viewMode == TabulatorViewMode.A4_PAGE_LAYOUT && !isChromeHidden,
+                onFlickPrevious = {
+                    if (currentPageIndex > 0) {
+                        viewportState.resetToFit(viewportState.fitMode)
+                        currentPageIndex--
+                    }
+                },
+                onFlickNext = {
+                    if (currentPageIndex < pages.lastIndex) {
+                        viewportState.resetToFit(viewportState.fitMode)
+                        currentPageIndex++
+                    }
+                }
+            ) { pxPerPt, panOffset, _ ->
+                SheetPageCanvas(
+                    sheet = sheet,
+                    viewMode = viewModel.viewMode,
+                    currentPageIndex = currentPageIndex,
+                    isEditMode = isEditMode,
+                    selStart = viewModel.selStart,
+                    selEnd = viewModel.selEnd,
+                    pxPerPt = pxPerPt,
+                    panOffset = panOffset,
+                    onCellTap = { coord, extend -> viewModel.selectCell(coord, extend || rangeSelectMode) }
+                )
+            }
+
+            if (isChromeHidden) {
+                FloatingRestoreChromePill(
+                    pillText = pagePillLabel,
+                    accentColor = LiberationColors.TabulatorAccent,
+                    onRestore = { isChromeHidden = false },
+                    modifier = Modifier.align(Alignment.TopEnd)
+                )
+            }
+
+            viewModel.statusMessage?.let { msg ->
+                LaunchedEffect(msg) {
+                    kotlinx.coroutines.delay(2500)
+                    viewModel.statusMessage = null
+                }
+                Surface(
+                    color = Color(0xE61E293B),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(10.dp)
+                ) {
+                    Text(msg, color = Color.White, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                }
+            }
+        }
+
+        // Collapsible Edit Ribbon at bottom (ONLY when Edit Mode + Ribbon Expanded)
+        AnimatedVisibility(visible = isEditMode && isRibbonExpanded && !isChromeHidden) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(LiberationColors.SlateSurface)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                    .imePadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf("Format", "Number & Borders", "Data & Charts").forEachIndexed { i, title ->
+                        Text(
+                            text = title,
+                            color = if (activeRibbonTab == i) LiberationColors.TabulatorAccent else Color(0xFF94A3B8),
+                            fontSize = 12.sp,
+                            fontWeight = if (activeRibbonTab == i) FontWeight.Bold else FontWeight.Normal,
+                            modifier = Modifier
+                                .clickable { activeRibbonTab = i }
+                                .padding(vertical = 4.dp)
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = "Hide ▾",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.sp,
+                        modifier = Modifier
+                            .clickable { isRibbonExpanded = false }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                }
+
+                when (activeRibbonTab) {
+                    0 -> Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RibbonChip("B", activeStyle.bold) { viewModel.applyStyleToSelection { it.copy(bold = !it.bold) } }
+                            RibbonChip("I", activeStyle.italic) { viewModel.applyStyleToSelection { it.copy(italic = !it.italic) } }
+                            RibbonChip("U", activeStyle.underline) { viewModel.applyStyleToSelection { it.copy(underline = !it.underline) } }
+                            RibbonChip("Wrap", activeStyle.wrapText) { viewModel.applyStyleToSelection { it.copy(wrapText = !it.wrapText) } }
+                            RibbonChip("Left", activeStyle.hAlign == CellHAlign.LEFT) { viewModel.applyStyleToSelection { it.copy(hAlign = CellHAlign.LEFT) } }
+                            RibbonChip("Center", activeStyle.hAlign == CellHAlign.CENTER) { viewModel.applyStyleToSelection { it.copy(hAlign = CellHAlign.CENTER) } }
+                            RibbonChip("Right", activeStyle.hAlign == CellHAlign.RIGHT) { viewModel.applyStyleToSelection { it.copy(hAlign = CellHAlign.RIGHT) } }
+                            RibbonChip("A+", false) { viewModel.applyStyleToSelection { it.copy(fontSizePt = (it.fontSizePt + 1f).coerceAtMost(36f)) } }
+                            RibbonChip("A-", false) { viewModel.applyStyleToSelection { it.copy(fontSizePt = (it.fontSizePt - 1f).coerceAtLeast(8f)) } }
+                            RibbonChip(activeStyle.fontFamily, false) {
+                                val nextIdx = (STANDARD_OFFICE_FONTS.indexOf(activeStyle.fontFamily) + 1) % STANDARD_OFFICE_FONTS.size
+                                val nextFont = STANDARD_OFFICE_FONTS[nextIdx]
+                                viewModel.applyStyleToSelection { it.copy(fontFamily = nextFont) }
+                            }
+                            RibbonChip("Range", rangeSelectMode) { rangeSelectMode = !rangeSelectMode }
+                            RibbonChip("Merge", false) { viewModel.toggleMergeSelection() }
+                            RibbonChip("Size", false) { showSizeDialog = true }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        ColorPaletteRow(selectedColorArgb = activeStyle.fillColorArgb) { argb ->
+                            viewModel.applyStyleToSelection { it.copy(fillColorArgb = argb) }
+                        }
+                    }
+                    1 -> Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        RibbonChip("General", activeStyle.numberFormat == "General") { viewModel.applyStyleToSelection { it.copy(numberFormat = "General") } }
+                        RibbonChip("#,##0.00", activeStyle.numberFormat == "#,##0.00") { viewModel.applyStyleToSelection { it.copy(numberFormat = "#,##0.00") } }
+                        RibbonChip("$ Currency", activeStyle.numberFormat == "$#,##0.00") { viewModel.applyStyleToSelection { it.copy(numberFormat = "$#,##0.00") } }
+                        RibbonChip("0.0%", activeStyle.numberFormat == "0.0%") { viewModel.applyStyleToSelection { it.copy(numberFormat = "0.0%") } }
+                        RibbonChip("Date", activeStyle.numberFormat == "yyyy-mm-dd") { viewModel.applyStyleToSelection { it.copy(numberFormat = "yyyy-mm-dd") } }
+                        RibbonChip("All Borders", activeStyle.borders.top != BorderWeight.NONE) {
+                            viewModel.applyStyleToSelection {
+                                val next = if (it.borders.top == BorderWeight.NONE) BorderWeight.THIN else BorderWeight.NONE
+                                it.copy(borders = CellBordersSpec(next, next, next, next))
+                            }
+                        }
+                        RibbonChip("Text White", false) { viewModel.applyStyleToSelection { it.copy(textColorArgb = 0xFFFFFFFF.toInt()) } }
+                        RibbonChip("Text Black", false) { viewModel.applyStyleToSelection { it.copy(textColorArgb = 0xFF000000.toInt()) } }
+                    }
+                    2 -> Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        RibbonChip("+Row", false) { viewModel.insertRow() }
+                        RibbonChip("-Row", false) { viewModel.deleteRow() }
+                        RibbonChip("+Col", false) { viewModel.insertCol() }
+                        RibbonChip("-Col", false) { viewModel.deleteCol() }
+                        RibbonChip("AutoFill ↓", false) { viewModel.autoFillDown() }
+                        RibbonChip("Sort A-Z", false) { viewModel.sortSelection(true) }
+                        RibbonChip("Sort Z-A", false) { viewModel.sortSelection(false) }
+                        RibbonChip("Freeze", sheet.frozenRows > 0 || sheet.frozenCols > 0) { viewModel.toggleFreezeAtSelection() }
+                        RibbonChip("Cond Format", false) { showCondDialog = true }
+                        RibbonChip("Insert Chart", false) { showChartDialog = true }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showSheetSwitcher) {
+        ModalBottomSheet(
+            onDismissRequest = { showSheetSwitcher = false },
+            containerColor = LiberationColors.SlateSurface
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Sheets & Pages", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (viewModel.workbook.sheets.any { it.isHidden }) {
+                            TextButton(onClick = { showHiddenSheets = !showHiddenSheets }) {
+                                Text(if (showHiddenSheets) "Hide Hidden" else "Show Hidden", color = Color(0xFF94A3B8))
+                            }
+                        }
+                        TextButton(onClick = {
+                            viewModel.addSheet()
+                            showSheetSwitcher = false
+                        }) {
+                            Text("+ Add Sheet", color = LiberationColors.TabulatorAccent)
+                        }
+                    }
+                }
+                if (pages.size > 1) {
+                    Text("Jump to Page (1 – ${pages.size})", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        for (p in pages.indices) {
+                            RibbonChip("P${p + 1}", p == currentPageIndex) {
+                                currentPageIndex = p
+                                viewportState.resetToFit(viewportState.fitMode)
+                                showSheetSwitcher = false
+                            }
+                        }
+                    }
+                }
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.heightIn(max = 260.dp)
+                ) {
+                    itemsIndexed(viewModel.workbook.sheets) { idx, s ->
+                        if (!s.isHidden || showHiddenSheets) {
+                            val active = idx == viewModel.workbook.activeSheetIndex
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (active) Color(0xFF14532D) else Color(0xFF1E293B))
+                                    .border(1.dp, if (active) LiberationColors.TabulatorAccent else Color(0xFF334155), RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        viewModel.selectSheet(idx)
+                                        viewportState.resetToFit(viewportState.fitMode)
+                                        showSheetSwitcher = false
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = s.name + if (s.isHidden) " (Hidden)" else "",
+                                    color = Color.White,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text("${s.cells.size} cells", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    viewModel.errorDialogMessage?.let { err ->
+        AlertDialog(
+            onDismissRequest = { viewModel.errorDialogMessage = null },
+            title = { Text("Workbook Open Error") },
+            text = { Text(err) },
+            confirmButton = { Button(onClick = { viewModel.errorDialogMessage = null }) { Text("OK") } }
+        )
+    }
+
+    if (showPageSetup) {
+        PageSetupDialog(
+            initialSetup = pageSetup,
+            allowSlidePresets = false,
+            onDismiss = { showPageSetup = false },
+            onApply = {
+                viewModel.updatePageSetup(it)
+                showPageSetup = false
+            }
+        )
+    }
+
+    if (showFindDialog) {
+        var findText by remember { mutableStateOf("") }
+        var replaceText by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showFindDialog = false },
+            title = { Text("Find & Replace") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = findText, onValueChange = { findText = it }, label = { Text("Find") })
+                    OutlinedTextField(value = replaceText, onValueChange = { replaceText = it }, label = { Text("Replace with") })
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val count = viewModel.findAndReplace(findText, replaceText)
+                    viewModel.statusMessage = "Replaced $count cell(s)"
+                    showFindDialog = false
+                }) { Text("Replace All") }
+            },
+            dismissButton = { OutlinedButton(onClick = { showFindDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showChartDialog) {
+        var title by remember { mutableStateOf("Summary Chart") }
+        var kind by remember { mutableStateOf(ChartKind.COLUMN) }
+        AlertDialog(
+            onDismissRequest = { showChartDialog = false },
+            title = { Text("Insert Chart from Selection") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Chart Title") })
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (k in listOf(ChartKind.COLUMN, ChartKind.PIE)) {
+                            FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(k.name) })
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.addChartForSelection(kind, title)
+                    showChartDialog = false
+                }) { Text("Insert") }
+            },
+            dismissButton = { OutlinedButton(onClick = { showChartDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showSizeDialog) {
+        var colW by remember { mutableStateOf(sheet.colWidthPt(viewModel.selStart.col).roundToInt().toString()) }
+        var rowH by remember { mutableStateOf(sheet.rowHeightPt(viewModel.selStart.row).roundToInt().toString()) }
+        AlertDialog(
+            onDismissRequest = { showSizeDialog = false },
+            title = { Text("Column & Row Exact Size (pt)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = colW, onValueChange = { colW = it }, label = { Text("Column ${CellCoord.colIndexToLetters(viewModel.selStart.col)} Width (pt)") })
+                    OutlinedTextField(value = rowH, onValueChange = { rowH = it }, label = { Text("Row ${viewModel.selStart.row + 1} Height (pt)") })
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    colW.toDoubleOrNull()?.let { viewModel.setColumnWidthPt(viewModel.selStart.col, it) }
+                    rowH.toDoubleOrNull()?.let { viewModel.setRowHeightPt(viewModel.selStart.row, it) }
+                    showSizeDialog = false
+                }) { Text("Apply") }
+            },
+            dismissButton = { OutlinedButton(onClick = { showSizeDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showCondDialog) {
+        var thresh by remember { mutableStateOf("100") }
+        AlertDialog(
+            onDismissRequest = { showCondDialog = false },
+            title = { Text("Conditional Formatting (> Threshold)") },
+            text = {
+                OutlinedTextField(value = thresh, onValueChange = { thresh = it }, label = { Text("Highlight if value >") })
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.addConditionalRule(CondRuleOperator.GREATER_THAN, thresh, 0xFFDCFCE7.toInt())
+                    showCondDialog = false
+                }) { Text("Add Rule") }
+            },
+            dismissButton = { OutlinedButton(onClick = { showCondDialog = false }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+private fun RibbonChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) Color(0xFF14532D) else Color(0xFF1E293B))
+            .border(1.dp, if (selected) LiberationColors.TabulatorAccent else Color(0xFF334155), RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        Text(label, color = Color.White, fontSize = 12.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+    }
+}
