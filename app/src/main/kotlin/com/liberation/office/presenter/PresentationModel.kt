@@ -14,19 +14,47 @@ enum class TextVerticalAnchor { TOP, MIDDLE, BOTTOM }
 enum class ShapeKind(val prstGeom: String, val label: String) {
     RECTANGLE("rect", "Rectangle"),
     ROUNDED_RECT("roundRect", "Rounded Rect"),
+    ROUND_2_RECT("round2SameRect", "Round 2 Rect"),
+    SNIP_RECT("snip1Rect", "Snip Rect"),
+    SNIP_2_RECT("snip2SameRect", "Snip 2 Rect"),
     ELLIPSE("ellipse", "Oval"),
     TRIANGLE("triangle", "Triangle"),
     RIGHT_TRIANGLE("rtTriangle", "Right Triangle"),
     DIAMOND("diamond", "Diamond"),
+    PARALLELOGRAM("parallelogram", "Parallelogram"),
+    TRAPEZOID("trapezoid", "Trapezoid"),
     PENTAGON("pentagon", "Pentagon"),
     HEXAGON("hexagon", "Hexagon"),
+    CHEVRON("chevron", "Chevron"),
+    HOME_PLATE("homePlate", "Home Plate"),
     STAR_5("star5", "5-Point Star"),
     ARROW_RIGHT("rightArrow", "Right Arrow"),
     ARROW_LEFT("leftArrow", "Left Arrow"),
+    UP_ARROW("upArrow", "Up Arrow"),
+    DOWN_ARROW("downArrow", "Down Arrow"),
     CALLOUT_RECT("wedgeRectCallout", "Callout"),
+    FLOW_PROCESS("flowChartProcess", "Process"),
+    ARC("arc", "Arc"),
+    DONUT("donut", "Donut"),
+    TEARDROP("teardrop", "Teardrop"),
     LINE("line", "Line"),
+    STRAIGHT_CONNECTOR("straightConnector1", "Connector"),
     TEXT_BOX("rect", "Text Box")
 }
+
+sealed class CustomPathCmd {
+    data class MoveTo(val x: Double, val y: Double) : CustomPathCmd()
+    data class LineTo(val x: Double, val y: Double) : CustomPathCmd()
+    data class CubicTo(val x1: Double, val y1: Double, val x2: Double, val y2: Double, val x: Double, val y: Double) : CustomPathCmd()
+    data class QuadTo(val x1: Double, val y1: Double, val x: Double, val y: Double) : CustomPathCmd()
+    data object Close : CustomPathCmd()
+}
+
+data class CustomGeometrySpec(
+    val pathWidth: Double,
+    val pathHeight: Double,
+    val commands: List<CustomPathCmd>
+)
 
 enum class SlideTransitionKind(val label: String) {
     NONE("None"),
@@ -44,14 +72,36 @@ data class SlideTransitionSpec(
 
 sealed class SlideBackgroundSpec {
     data class Solid(val colorArgb: Int) : SlideBackgroundSpec()
-    data class LinearGradient(val startArgb: Int, val endArgb: Int, val angleDeg: Float = 135f) : SlideBackgroundSpec()
-    data class Image(val imageSource: ImageSource) : SlideBackgroundSpec()
+    data class LinearGradient(
+        val startArgb: Int,
+        val endArgb: Int,
+        val angleDeg: Float = 135f,
+        val stops: List<Pair<Float, Int>> = emptyList()
+    ) : SlideBackgroundSpec()
+    data class Image(
+        val imageSource: ImageSource,
+        val alphaPct: Float = 1.0f,
+        val cropLeftPct: Float = 0f,
+        val cropTopPct: Float = 0f,
+        val cropRightPct: Float = 0f,
+        val cropBottomPct: Float = 0f,
+        val fillLeftPct: Float = 0f,
+        val fillTopPct: Float = 0f,
+        val fillRightPct: Float = 0f,
+        val fillBottomPct: Float = 0f
+    ) : SlideBackgroundSpec()
 }
 
 data class SlideTextParagraph(
     val runs: List<TextRunSpec> = listOf(TextRunSpec("")),
     val alignment: TextAlignMode = TextAlignMode.LEFT,
-    val bulleted: Boolean = false
+    val bulleted: Boolean = false,
+    val spaceBeforePt: Float = 0f,
+    val spaceAfterPt: Float = 0f,
+    val lineSpacingMult: Float = 1.2f,
+    val marginLeftPt: Float = 0f,
+    val isSpacerOnly: Boolean = false,
+    val allCaps: Boolean = false
 ) {
     fun fullText(): String = runs.joinToString("") { it.text }
 }
@@ -73,12 +123,20 @@ sealed class SlideElement {
         override val rotationDeg: Float = 0f,
         val shapeKind: ShapeKind = ShapeKind.RECTANGLE,
         val fillColorArgb: Int? = null,
+        val fillGradientEndArgb: Int? = null,
+        val gradientStops: List<Pair<Float, Int>> = emptyList(),
+        val gradientAngleDeg: Float = 90f,
         val strokeColorArgb: Int? = null,
         val strokeWidthPt: Float = 1.5f,
+        val flipH: Boolean = false,
+        val flipV: Boolean = false,
+        val customGeometry: CustomGeometrySpec? = null,
         val paragraphs: List<SlideTextParagraph> = emptyList(),
         val isTextBox: Boolean = false,
         val verticalAnchor: TextVerticalAnchor = TextVerticalAnchor.TOP,
         val autoFitFont: Boolean = false,
+        val expandShapeToFitText: Boolean = false,
+        val noTextWrap: Boolean = false,
         val fontScalePct: Float = 1.0f,
         val isMasterDecorative: Boolean = false,
         val insetLeftPt: Float = 7.2f,
@@ -100,15 +158,59 @@ sealed class SlideElement {
         val mimeType: String = "image/png",
         val mediaPath: String? = null,
         val imageSource: ImageSource? = null,
-        val isMasterDecorative: Boolean = false
+        val isMasterDecorative: Boolean = false,
+        val alphaPct: Float = 1.0f,
+        val cropLeftPct: Float = 0f,
+        val cropTopPct: Float = 0f,
+        val cropRightPct: Float = 0f,
+        val cropBottomPct: Float = 0f,
+        val flipH: Boolean = false,
+        val flipV: Boolean = false,
+        val fillLeftPct: Float = 0f,
+        val fillTopPct: Float = 0f,
+        val fillRightPct: Float = 0f,
+        val fillBottomPct: Float = 0f,
+        val clipShapeKind: ShapeKind? = null,
+        val clipCustomGeometry: CustomGeometrySpec? = null
     ) : SlideElement() {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is ImageElement) return false
-            return id == other.id && xPt == other.xPt && yPt == other.yPt
+            return id == other.id &&
+                xPt == other.xPt &&
+                yPt == other.yPt &&
+                widthPt == other.widthPt &&
+                heightPt == other.heightPt &&
+                rotationDeg == other.rotationDeg &&
+                flipH == other.flipH &&
+                flipV == other.flipV &&
+                alphaPct == other.alphaPct &&
+                cropLeftPct == other.cropLeftPct &&
+                cropTopPct == other.cropTopPct &&
+                cropRightPct == other.cropRightPct &&
+                cropBottomPct == other.cropBottomPct &&
+                fillLeftPct == other.fillLeftPct &&
+                fillTopPct == other.fillTopPct &&
+                fillRightPct == other.fillRightPct &&
+                fillBottomPct == other.fillBottomPct &&
+                clipShapeKind == other.clipShapeKind &&
+                clipCustomGeometry == other.clipCustomGeometry &&
+                imageSource == other.imageSource &&
+                mediaPath == other.mediaPath
         }
 
-        override fun hashCode(): Int = id.hashCode()
+        override fun hashCode(): Int {
+            var result = id.hashCode()
+            result = 31 * result + xPt.hashCode()
+            result = 31 * result + yPt.hashCode()
+            result = 31 * result + widthPt.hashCode()
+            result = 31 * result + heightPt.hashCode()
+            result = 31 * result + rotationDeg.hashCode()
+            result = 31 * result + flipH.hashCode()
+            result = 31 * result + flipV.hashCode()
+            result = 31 * result + (imageSource?.hashCode() ?: 0)
+            return result
+        }
     }
 
     data class TableElement(
@@ -122,7 +224,15 @@ sealed class SlideElement {
         val headerFillArgb: Int = 0xFF1E3A8A.toInt(),
         val cellFillArgb: Int = 0xFFF8FAFC.toInt(),
         val colWidthsPt: List<Double> = emptyList(),
-        val cellFills: List<List<Int?>> = emptyList()
+        val rowHeightsPt: List<Double> = emptyList(),
+        val cellFills: List<List<Int?>> = emptyList(),
+        val cellGridSpans: List<List<Int>> = emptyList(),
+        val cellRowSpans: List<List<Int>> = emptyList(),
+        val cellVMergeContinue: List<List<Boolean>> = emptyList(),
+        val cellTextColors: List<List<Int?>> = emptyList(),
+        val cellTextBold: List<List<Boolean>> = emptyList(),
+        val cellAlignments: List<List<TextAlignMode>> = emptyList(),
+        val cellFontSizesPt: List<List<Float?>> = emptyList()
     ) : SlideElement()
 }
 

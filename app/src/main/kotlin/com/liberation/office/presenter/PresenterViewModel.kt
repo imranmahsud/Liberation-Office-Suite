@@ -66,8 +66,8 @@ class PresenterViewModel : ViewModel() {
                     val file = DocumentIoManager.copyUriToCacheFile(context, uri)
                     val kind = DocumentIoManager.detectContainerKind(file)
                     if (kind == ContainerKind.OLE2_BINARY) {
-                        val b = file.readBytes()
-                        PptBinaryCodec.read(b, name) to b
+                        val b = if (file.length() <= 25_000_000L) file.readBytes() else null
+                        PptBinaryCodec.readFile(file, name) to b
                     } else {
                         PptxCodec.read(OoxmlPackage.openReadOnlyFile(file), name) to null
                     }

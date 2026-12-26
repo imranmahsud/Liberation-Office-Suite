@@ -16,7 +16,7 @@ Native Android office suite (`com.liberation.office`) built with Kotlin and Jetp
 - **Strict Page-Setup Fidelity**: Documents, spreadsheets, and slides are always paginated and rendered against their embedded physical paper dimensions (or A4 defaults), never reflowed for smaller phone screens.
 - **Lossless OOXML Round-Trip**: Edits in `.xlsx`, `.docx`, and `.pptx` update target XML parts in-place inside the archive (`OoxmlPackage`) while keeping untouched themes, charts, drawings, macros, and custom XML parts intact.
 - **Android-Native Binary Codecs**: Legacy `.xls`, `.doc`, and `.ppt` files are parsed using pure-integer Apache POI / HSSF / HWPF / HSLF record streams with zero `java.awt.*` or `javax.imageio.*` runtime dependencies.
-- **Stationary Fixed-Page Viewport**: Single-finger sliding never drifts the page off-center; horizontal flicks turn pages/slides, while double-tap and two-finger pinch zoom cleanly to the exact tapped/pinched region.
+- **Stationary Fixed-Page Viewport**: Unzoomed horizontal flicks turn pages/slides; when zoomed in (via two-finger pinch or double-tap), single-finger drag pans smoothly in 2D clamped to page bounds, with toggleable **Double-Tap Default / Previous Zoom** modes (`2-Tap: Prev` / `2-Tap: Default`).
 - **Auto-Rotate ON/OFF**: Toggleable sensor auto-rotate with manual Portrait/Landscape flip when locked, re-framing the viewport without altering document formatting.
 - **Collapsible Edge-to-Edge UI**: Safe-inset-aware 42dp top bar, collapsible options/tools drawer, collapsible edit ribbons, and 1-tap fullscreen collapse pill.
 - **Clean Metadata**: Saved Office files omit third-party library tags and stale template timestamps (`OfficeMetadataSanitizer`).
@@ -61,6 +61,11 @@ keyPassword=your-key-password
 ```
 
 Alternatively, supply `LIBERATION_STORE_FILE`, `LIBERATION_STORE_PASSWORD`, `LIBERATION_KEY_ALIAS`, and `LIBERATION_KEY_PASSWORD` as environment variables. If neither is configured, `assembleRelease` falls back to debug signing.
+
+## Developer & AI Handoff
+
+- See [PROJECT_HANDOFF.md](PROJECT_HANDOFF.md) for the complete module/symbol map, coordinate and gesture internals, codec contracts, test matrix, and cumulative change ledger.
+- Workspace rules for AI coding agents are defined in [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md), which require updating `PROJECT_HANDOFF.md` after every command that modifies the project.
 
 ## License
 

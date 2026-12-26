@@ -10,6 +10,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -31,11 +33,13 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liberation.office.core.*
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WorderScreen(
     viewModel: WorderViewModel,
@@ -44,11 +48,13 @@ fun WorderScreen(
     val context = LocalContext.current
     val activity = context as Activity
     val autoRotate by AutoRotateController.autoRotateEnabled.collectAsState()
+    val nightCanvas by NightCanvasController.nightCanvasEnabled.collectAsState()
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val viewportState = rememberFixedPageViewportState(ViewportFitMode.FIT_PAGE)
 
     val doc = viewModel.document
     val pages = remember(doc) { PaginationEngine.paginate(doc) }
+    val outlineItems = remember(doc, pages) { PaginationEngine.extractOutline(doc, pages) }
     val activePara = viewModel.currentParagraph()
     val activeRun = activePara?.runs?.firstOrNull() ?: viewModel.activeStyle
 
@@ -67,6 +73,7 @@ fun WorderScreen(
     var showTableDialog by remember { mutableStateOf(false) }
     var showHeaderFooterDialog by remember { mutableStateOf(false) }
     var showStatsDialog by remember { mutableStateOf(false) }
+    var showOutlineSheet by remember { mutableStateOf(false) }
     var activeRibbonTab by remember { mutableIntStateOf(0) }
 
     val paraText = activePara?.fullText().orEmpty()
@@ -154,12 +161,42 @@ fun WorderScreen(
                             viewportState.resetToFit(next)
                         }
                         ChromeToolChip(
+                            label = viewportState.doubleTapMode.chipLabel,
+                            selected = viewportState.doubleTapMode == DoubleTapZoomMode.PREVIOUS_ZOOM,
+                            accentColor = LiberationColors.WorderAccent
+                        ) {
+                            viewportState.toggleDoubleTapMode()
+                        }
+                        if (viewportState.userZoomMultiplier > 1.05f) {
+                            ChromeToolChip(
+                                label = "Reset 100%",
+                                selected = false,
+                                accentColor = LiberationColors.WorderAccent
+                            ) {
+                                viewportState.resetToFit(viewportState.fitMode)
+                            }
+                        }
+                        ChromeToolChip(
                             label = "2-Page",
                             selected = twoPageSpread,
                             accentColor = LiberationColors.WorderAccent
                         ) {
                             twoPageSpread = !twoPageSpread
                             viewportState.resetToFit(if (twoPageSpread) ViewportFitMode.TWO_PAGE_SPREAD else ViewportFitMode.FIT_PAGE)
+                        }
+                        ChromeToolChip(
+                            label = if (nightCanvas) "Night: ON" else "Night",
+                            selected = nightCanvas,
+                            accentColor = LiberationColors.WorderAccent
+                        ) {
+                            NightCanvasController.toggle()
+                        }
+                        ChromeToolChip(
+                            label = if (outlineItems.isEmpty()) "Outline" else "Outline (${outlineItems.size})",
+                            selected = showOutlineSheet,
+                            accentColor = LiberationColors.WorderAccent
+                        ) {
+                            showOutlineSheet = true
                         }
                         PageFormatBadge(
                             pageSetup = doc.pageSetup,
@@ -209,6 +246,9 @@ fun WorderScreen(
                                 })
                                 DropdownMenuItem(text = { Text("Word & Page Count") }, onClick = {
                                     showFileMenu = false; showStatsDialog = true
+                                })
+                                DropdownMenuItem(text = { Text("Outline / Headings") }, onClick = {
+                                    showFileMenu = false; showOutlineSheet = true
                                 })
                             }
                         }
@@ -288,6 +328,7 @@ fun WorderScreen(
                 state = viewportState,
                 showRuler = isEditMode && !isChromeHidden,
                 twoPageSpread = twoPageSpread,
+                nightCanvasMode = nightCanvas,
                 onFlickPrevious = {
                     val step = if (twoPageSpread) 2 else 1
                     if (currentPageIndex > 0) {
@@ -590,6 +631,88 @@ fun WorderScreen(
             },
             confirmButton = { Button(onClick = { showStatsDialog = false }) { Text("Close") } }
         )
+    }
+
+    if (showOutlineSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showOutlineSheet = false },
+            containerColor = LiberationColors.SlateSurface
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Document Outline", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("${outlineItems.size} headings", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                }
+                Spacer(Modifier.height(10.dp))
+                if (outlineItems.isEmpty()) {
+                    Text(
+                        text = "No headings yet. Apply Title or Heading 1–3 styles to paragraphs to build an outline.",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.heightIn(max = 320.dp)
+                    ) {
+                        items(outlineItems) { item ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = (item.level * 12).dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF1E293B))
+                                    .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        currentPageIndex = item.pageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+                                        viewModel.caret = CaretPosition(item.blockIndex, 0)
+                                        viewportState.resetToFit(viewportState.fitMode)
+                                        showOutlineSheet = false
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.styleLabel,
+                                        color = LiberationColors.WorderAccent,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = item.title,
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (item.level <= 1) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Surface(
+                                    color = LiberationColors.WorderAccent.copy(alpha = 0.2f),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = "P${item.pageIndex + 1}",
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
     }
 }
 

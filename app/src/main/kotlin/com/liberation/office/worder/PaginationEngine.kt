@@ -70,6 +70,14 @@ data class PaginatedPage(
     val elements: List<PageElementLayout>
 )
 
+data class DocumentOutlineItem(
+    val blockIndex: Int,
+    val pageIndex: Int,
+    val title: String,
+    val level: Int,
+    val styleLabel: String
+)
+
 interface TextMetricsMeasurer {
     fun measureTextWidth(text: String, run: TextRunSpec): Float
     fun lineHeightPt(run: TextRunSpec): Float
@@ -503,5 +511,40 @@ object PaginationEngine {
             }
         }
         return sb.toString()
+    }
+
+    fun extractOutline(
+        doc: WordDocumentModel,
+        pages: List<PaginatedPage>
+    ): List<DocumentOutlineItem> {
+        val blockToPage = HashMap<Int, Int>(doc.blocks.size)
+        for (page in pages) {
+            for (el in page.elements) {
+                blockToPage.putIfAbsent(el.blockIndex, page.pageIndex)
+            }
+        }
+        val items = mutableListOf<DocumentOutlineItem>()
+        for ((idx, block) in doc.blocks.withIndex()) {
+            if (block !is BlockElement.ParagraphBlock) continue
+            val level = when (block.styleId) {
+                ParagraphStyleId.TITLE -> 0
+                ParagraphStyleId.HEADING_1 -> 1
+                ParagraphStyleId.HEADING_2, ParagraphStyleId.SUBTITLE -> 2
+                ParagraphStyleId.HEADING_3 -> 3
+                else -> continue
+            }
+            val title = block.fullText().trim()
+            if (title.isEmpty()) continue
+            items.add(
+                DocumentOutlineItem(
+                    blockIndex = idx,
+                    pageIndex = blockToPage[idx] ?: 0,
+                    title = title,
+                    level = level,
+                    styleLabel = block.styleId.label
+                )
+            )
+        }
+        return items
     }
 }

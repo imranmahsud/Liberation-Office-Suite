@@ -40,6 +40,7 @@ class TabulatorViewModel : ViewModel() {
     var selStart by mutableStateOf(CellCoord(0, 0))
     var selEnd by mutableStateOf(CellCoord(0, 0))
     var formulaBarText by mutableStateOf("")
+    var activeFilterSummary by mutableStateOf<String?>(null)
     var statusMessage by mutableStateOf<String?>(null)
     var errorDialogMessage by mutableStateOf<String?>(null)
     var isDirty by mutableStateOf(false)
@@ -62,6 +63,7 @@ class TabulatorViewModel : ViewModel() {
         activeExtension = "xlsx"
         selStart = CellCoord(0, 0)
         selEnd = CellCoord(0, 0)
+        activeFilterSummary = null
         isDirty = false
         syncFormulaBar()
     }
@@ -89,6 +91,7 @@ class TabulatorViewModel : ViewModel() {
                 activeExtension = ext
                 selStart = CellCoord(0, 0)
                 selEnd = CellCoord(0, 0)
+                activeFilterSummary = null
                 isDirty = false
                 statusMessage = null
                 syncFormulaBar()
@@ -348,15 +351,130 @@ class TabulatorViewModel : ViewModel() {
     }
 
     fun toggleFreezeAtSelection() {
+        pushUndo()
         val sheet = workbook.activeSheet
         val next = if (sheet.frozenRows > 0 || sheet.frozenCols > 0) {
+            statusMessage = "Unfroze panes"
             sheet.copy(frozenRows = 0, frozenCols = 0)
         } else {
-            sheet.copy(frozenRows = selStart.row, frozenCols = selStart.col)
+            val fRows = if (selStart.row == 0 && selStart.col == 0) 1 else selStart.row
+            val fCols = selStart.col
+            statusMessage = "Froze $fRows row(s), $fCols col(s)"
+            sheet.copy(frozenRows = fRows, frozenCols = fCols)
         }
         workbook.sheets[workbook.activeSheetIndex] = next
         workbook = workbook.copy()
         isDirty = true
+    }
+
+    fun freezeTopRow() {
+        pushUndo()
+        val sheet = workbook.activeSheet
+        workbook.sheets[workbook.activeSheetIndex] = sheet.copy(frozenRows = 1, frozenCols = 0)
+        workbook = workbook.copy()
+        isDirty = true
+        statusMessage = "Froze top row"
+    }
+
+    fun freezeFirstColumn() {
+        pushUndo()
+        val sheet = workbook.activeSheet
+        workbook.sheets[workbook.activeSheetIndex] = sheet.copy(frozenRows = 0, frozenCols = 1)
+        workbook = workbook.copy()
+        isDirty = true
+        statusMessage = "Froze first column"
+    }
+
+    fun unfreezePanes() {
+        pushUndo()
+        val sheet = workbook.activeSheet
+        workbook.sheets[workbook.activeSheetIndex] = sheet.copy(frozenRows = 0, frozenCols = 0)
+        workbook = workbook.copy()
+        isDirty = true
+        statusMessage = "Unfroze panes"
+    }
+
+    fun applyAlternatingRowBanding(
+        headerFillArgb: Int,
+        headerTextArgb: Int,
+        evenFillArgb: Int,
+        oddFillArgb: Int,
+        clearOnly: Boolean = false
+    ) {
+        pushUndo()
+        val sheet = workbook.activeSheet
+        val hasRange = selStart != selEnd
+        val r1 = if (hasRange) minOf(selStart.row, selEnd.row) else selStart.row
+        val r2 = if (hasRange) maxOf(selStart.row, selEnd.row) else sheet.trimmedMaxUsedRow().coerceAtLeast(r1)
+        val c1 = if (hasRange) minOf(selStart.col, selEnd.col) else 0
+        val c2 = if (hasRange) maxOf(selStart.col, selEnd.col) else sheet.trimmedMaxUsedCol().coerceAtLeast(c1)
+
+        for (r in r1..r2) {
+            for (c in c1..c2) {
+                val coord = CellCoord(r, c)
+                val existing = sheet.cells[coord] ?: CellData()
+                val newStyle = if (clearOnly) {
+                    existing.style.copy(fillColorArgb = null)
+                } else if (r == r1) {
+                    existing.style.copy(
+                        bold = true,
+                        fillColorArgb = headerFillArgb,
+                        textColorArgb = headerTextArgb
+                    )
+                } else {
+                    val bodyFill = if ((r - r1) % 2 == 1) evenFillArgb else oddFillArgb
+                    existing.style.copy(fillColorArgb = bodyFill)
+                }
+                sheet.cells[coord] = existing.copy(style = newStyle)
+            }
+        }
+        workbook = workbook.copy()
+        isDirty = true
+        statusMessage = if (clearOnly) "Cleared row banding" else "Applied alternating row banding"
+    }
+
+    fun applyColumnFilter(col: Int, headerRow: Int, query: String, nonEmptyOnly: Boolean = false): Int {
+        pushUndo()
+        val sheet = workbook.activeSheet
+        sheet.hiddenRows.clear()
+        val maxRow = sheet.trimmedMaxUsedRow()
+        var hiddenCount = 0
+        val trimmedQuery = query.trim()
+        for (r in (headerRow + 1)..maxRow) {
+            val cell = sheet.cells[CellCoord(r, col)]
+            val display = if (cell != null) {
+                NumberFormatEngine.formatValue(cell.evaluated, cell.style.numberFormat)
+            } else ""
+            val matchesNonEmpty = !nonEmptyOnly || display.isNotBlank()
+            val matchesQuery = trimmedQuery.isEmpty() || display.contains(trimmedQuery, ignoreCase = true)
+            if (!matchesNonEmpty || !matchesQuery) {
+                sheet.hiddenRows.add(r)
+                hiddenCount++
+            }
+        }
+        val colLabel = CellCoord.colIndexToLetters(col)
+        activeFilterSummary = when {
+            trimmedQuery.isNotEmpty() -> "$colLabel contains \"$trimmedQuery\""
+            nonEmptyOnly -> "$colLabel non-empty"
+            else -> null
+        }
+        if (activeFilterSummary == null) {
+            sheet.hiddenRows.clear()
+            hiddenCount = 0
+        }
+        workbook = workbook.copy()
+        isDirty = true
+        statusMessage = if (activeFilterSummary == null) "Cleared row filters" else "Filtered $colLabel ($hiddenCount row(s) hidden)"
+        return hiddenCount
+    }
+
+    fun clearRowFilters() {
+        pushUndo()
+        workbook.activeSheet.hiddenRows.clear()
+        activeFilterSummary = null
+        workbook = workbook.copy()
+        isDirty = true
+        statusMessage = "Cleared row filters"
     }
 
     fun setColumnWidthPt(col: Int, widthPt: Double) {
@@ -395,6 +513,7 @@ class TabulatorViewModel : ViewModel() {
         workbook = workbook.copy(activeSheetIndex = workbook.sheets.lastIndex)
         selStart = CellCoord(0, 0)
         selEnd = CellCoord(0, 0)
+        activeFilterSummary = null
         syncFormulaBar()
         isDirty = true
     }
@@ -404,6 +523,7 @@ class TabulatorViewModel : ViewModel() {
             workbook = workbook.copy(activeSheetIndex = index)
             selStart = CellCoord(0, 0)
             selEnd = CellCoord(0, 0)
+            activeFilterSummary = null
             syncFormulaBar()
         }
     }

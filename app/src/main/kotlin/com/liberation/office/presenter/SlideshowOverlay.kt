@@ -6,8 +6,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,10 +26,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.abs
+import com.liberation.office.core.FixedPageViewportContainer
+import com.liberation.office.core.ViewportFitMode
+import com.liberation.office.core.rememberFixedPageViewportState
 
 @Composable
 fun SlideshowOverlay(
@@ -46,62 +45,53 @@ fun SlideshowOverlay(
     var currentStroke by remember { mutableStateOf<List<Offset>>(emptyList()) }
 
     val slide = deck.slides.getOrNull(slideIndex) ?: return
-    val flickThresholdPx = with(LocalDensity.current) { 42.dp.toPx() }
+    val viewportState = rememberFixedPageViewportState(ViewportFitMode.FIT_PAGE)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(inkEnabled, deck.slides.size) {
-                if (!inkEnabled) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val start = down.position
-                        var last = start
-                        var maxPtrs = 1
-                        while (true) {
-                            val ev = awaitPointerEvent()
-                            val pressed = ev.changes.filter { it.pressed }
-                            if (pressed.isEmpty()) {
-                                if (maxPtrs == 1) {
-                                    val dx = last.x - start.x
-                                    val dy = last.y - start.y
-                                    if (abs(dx) > flickThresholdPx && abs(dx) > abs(dy) * 1.25f) {
-                                        if (dx < 0f && slideIndex < deck.slides.lastIndex) {
-                                            slideIndex++; inkStrokes.clear()
-                                        } else if (dx > 0f && slideIndex > 0) {
-                                            slideIndex--; inkStrokes.clear()
-                                        }
-                                    }
-                                }
-                                break
-                            }
-                            if (pressed.size > maxPtrs) maxPtrs = pressed.size
-                            if (pressed.size == 1) last = pressed.first().position
-                        }
-                    }
+    ) {
+        FixedPageViewportContainer(
+            pageSetup = deck.slideSetup,
+            state = viewportState,
+            backgroundColor = Color.Black,
+            paddingDp = 0.dp,
+            disableFlick = inkEnabled,
+            onFlickPrevious = {
+                if (slideIndex > 0) {
+                    viewportState.resetToFit(ViewportFitMode.FIT_PAGE)
+                    slideIndex--
+                    inkStrokes.clear()
+                }
+            },
+            onFlickNext = {
+                if (slideIndex < deck.slides.lastIndex) {
+                    viewportState.resetToFit(ViewportFitMode.FIT_PAGE)
+                    slideIndex++
+                    inkStrokes.clear()
                 }
             }
-    ) {
-        AnimatedContent(
-            targetState = slideIndex,
-            transitionSpec = { fadeIn() togetherWith fadeOut() },
-            label = "slideTransition"
-        ) { idx ->
-            val currentSlide = deck.slides[idx]
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val pageW = deck.slideSetup.widthPt.toFloat()
-                val pageH = deck.slideSetup.heightPt.toFloat()
-                val scale = minOf(size.width / pageW, size.height / pageH)
-                val ox = (size.width - pageW * scale) / 2f
-                val oy = (size.height - pageH * scale) / 2f
+        ) { pxPerPt, panOffset, _ ->
+            AnimatedContent(
+                targetState = slideIndex,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "slideTransition"
+            ) { idx ->
+                val currentSlide = deck.slides[idx]
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val pageW = deck.slideSetup.widthPt.toFloat()
+                    val pageH = deck.slideSetup.heightPt.toFloat()
+                    val ox = (size.width - pageW * pxPerPt) / 2f + panOffset.x
+                    val oy = (size.height - pageH * pxPerPt) / 2f + panOffset.y
 
-                val nc = drawContext.canvas.nativeCanvas
-                nc.save()
-                nc.translate(ox, oy)
-                nc.scale(scale, scale)
-                SlidePdfRenderer.drawSlide(nc, currentSlide, deck.slideSetup, selectedElementId = null)
-                nc.restore()
+                    val nc = drawContext.canvas.nativeCanvas
+                    nc.save()
+                    nc.translate(ox, oy)
+                    nc.scale(pxPerPt, pxPerPt)
+                    SlidePdfRenderer.drawSlide(nc, currentSlide, deck.slideSetup, selectedElementId = null)
+                    nc.restore()
+                }
             }
         }
 
@@ -165,14 +155,26 @@ fun SlideshowOverlay(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             IconButton(
-                onClick = { if (slideIndex > 0) { slideIndex--; inkStrokes.clear() } },
+                onClick = {
+                    if (slideIndex > 0) {
+                        viewportState.resetToFit(ViewportFitMode.FIT_PAGE)
+                        slideIndex--
+                        inkStrokes.clear()
+                    }
+                },
                 enabled = slideIndex > 0
             ) {
                 Icon(Icons.AutoMirrored.Filled.NavigateBefore, contentDescription = "Prev", tint = Color.White)
             }
             Text("${slideIndex + 1} / ${deck.slides.size}", color = Color.White, fontSize = 13.sp)
             IconButton(
-                onClick = { if (slideIndex < deck.slides.lastIndex) { slideIndex++; inkStrokes.clear() } },
+                onClick = {
+                    if (slideIndex < deck.slides.lastIndex) {
+                        viewportState.resetToFit(ViewportFitMode.FIT_PAGE)
+                        slideIndex++
+                        inkStrokes.clear()
+                    }
+                },
                 enabled = slideIndex < deck.slides.lastIndex
             ) {
                 Icon(Icons.AutoMirrored.Filled.NavigateNext, contentDescription = "Next", tint = Color.White)

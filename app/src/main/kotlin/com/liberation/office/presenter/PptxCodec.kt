@@ -26,40 +26,94 @@ object PptxCodec {
     private const val NS_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
     private const val NS_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 
+    private data class LevelStyle(
+        val fontSizePt: Float? = null,
+        val bold: Boolean? = null,
+        val alignment: TextAlignMode? = null,
+        val colorArgb: Int? = null,
+        val allCaps: Boolean? = null,
+        val bulleted: Boolean? = null
+    ) {
+        fun mergeFallback(fb: LevelStyle?): LevelStyle {
+            if (fb == null) return this
+            return LevelStyle(
+                fontSizePt = fontSizePt ?: fb.fontSizePt,
+                bold = bold ?: fb.bold,
+                alignment = alignment ?: fb.alignment,
+                colorArgb = colorArgb ?: fb.colorArgb,
+                allCaps = allCaps ?: fb.allCaps,
+                bulleted = bulleted ?: fb.bulleted
+            )
+        }
+    }
+
     private data class PlaceholderDefaults(
+        val phType: String? = null,
         val xPt: Double? = null,
         val yPt: Double? = null,
         val wPt: Double? = null,
         val hPt: Double? = null,
         val anchor: TextVerticalAnchor? = null,
-        val fontSizePt: Float? = null,
-        val bold: Boolean? = null,
-        val alignment: TextAlignMode? = null,
-        val colorArgb: Int? = null
+        val lInsPt: Float? = null,
+        val tInsPt: Float? = null,
+        val rInsPt: Float? = null,
+        val bInsPt: Float? = null,
+        val shrinkOnOverflow: Boolean? = null,
+        val expandToFit: Boolean? = null,
+        val levelStyles: Map<Int, LevelStyle> = emptyMap()
     ) {
-        fun mergeFallback(fallback: PlaceholderDefaults?): PlaceholderDefaults {
+        fun level(lvl: Int): LevelStyle? = levelStyles[lvl] ?: levelStyles[0]
+
+        fun mergeFallback(fallback: PlaceholderDefaults?, includeGeometry: Boolean = true): PlaceholderDefaults {
             if (fallback == null) return this
+            val mergedLevels = mutableMapOf<Int, LevelStyle>()
+            for (k in (levelStyles.keys + fallback.levelStyles.keys)) {
+                val cur = levelStyles[k]
+                val fb = fallback.levelStyles[k]
+                mergedLevels[k] = cur?.mergeFallback(fb) ?: fb!!
+            }
             return PlaceholderDefaults(
-                xPt = xPt ?: fallback.xPt,
-                yPt = yPt ?: fallback.yPt,
-                wPt = wPt ?: fallback.wPt,
-                hPt = hPt ?: fallback.hPt,
+                phType = phType ?: fallback.phType,
+                xPt = if (includeGeometry) (xPt ?: fallback.xPt) else xPt,
+                yPt = if (includeGeometry) (yPt ?: fallback.yPt) else yPt,
+                wPt = if (includeGeometry) (wPt ?: fallback.wPt) else wPt,
+                hPt = if (includeGeometry) (hPt ?: fallback.hPt) else hPt,
                 anchor = anchor ?: fallback.anchor,
-                fontSizePt = fontSizePt ?: fallback.fontSizePt,
-                bold = bold ?: fallback.bold,
-                alignment = alignment ?: fallback.alignment,
-                colorArgb = colorArgb ?: fallback.colorArgb
+                lInsPt = lInsPt ?: fallback.lInsPt,
+                tInsPt = tInsPt ?: fallback.tInsPt,
+                rInsPt = rInsPt ?: fallback.rInsPt,
+                bInsPt = bInsPt ?: fallback.bInsPt,
+                shrinkOnOverflow = shrinkOnOverflow ?: fallback.shrinkOnOverflow,
+                expandToFit = expandToFit ?: fallback.expandToFit,
+                levelStyles = mergedLevels
             )
         }
     }
 
+    private data class LayoutStaticPlaceholder(
+        val phType: String?,
+        val phIdx: String?,
+        val spElement: Element,
+        val rels: Map<String, String>
+    )
+
+    private data class ThemeData(
+        val palette: ThemePalette,
+        val bgFillStyleNodes: List<Element> = emptyList()
+    )
+
     private data class LayerTemplate(
+        val themeData: ThemeData,
         val background: SlideBackgroundSpec?,
         val decorativeElements: List<SlideElement>,
         val placeholdersByType: Map<String, PlaceholderDefaults>,
         val placeholdersByIdx: Map<String, PlaceholderDefaults>,
+        val staticPlaceholders: List<LayoutStaticPlaceholder> = emptyList(),
         val clrMap: Map<String, String>,
-        val showMasterSp: Boolean = true
+        val showMasterSp: Boolean = true,
+        val titleStyle: PlaceholderDefaults? = null,
+        val bodyStyle: PlaceholderDefaults? = null,
+        val otherStyle: PlaceholderDefaults? = null
     )
 
     fun read(bytes: ByteArray, fileName: String): PresentationDeck =
@@ -79,7 +133,8 @@ object PptxCodec {
             margins = MarginsPt.ZERO
         )
 
-        val theme = parseTheme(pkg)
+        val defaultThemeData = parseThemeData(pkg, "ppt/theme/theme1.xml")
+        val themeCache = mutableMapOf("ppt/theme/theme1.xml" to defaultThemeData)
         val presRels = parseRels(pkg, "ppt/_rels/presentation.xml.rels", "ppt/")
 
         val slideTargets = mutableListOf<String>()
@@ -96,7 +151,12 @@ object PptxCodec {
 
         val layerCache = mutableMapOf<String, LayerTemplate>()
 
-        fun loadLayer(layerPath: String, inheritedClrMap: Map<String, String> = emptyMap()): LayerTemplate? {
+        fun loadLayer(
+            layerPath: String,
+            inheritedTheme: ThemeData = defaultThemeData,
+            inheritedClrMap: Map<String, String> = emptyMap(),
+            isLayout: Boolean = false
+        ): LayerTemplate? {
             layerCache[layerPath]?.let { return it }
             val bytes = pkg.getBytes(layerPath) ?: return null
             val doc = XmlDomUtils.parse(bytes)
@@ -107,31 +167,81 @@ object PptxCodec {
             val basePrefix = if (parentDir.isEmpty()) "" else "$parentDir/"
             val rels = parseRels(pkg, relsPath, basePrefix)
 
+            val resolvedThemePath = rels.values.firstOrNull { it.contains("theme/") && it.endsWith(".xml") }
+            val layerTheme = if (resolvedThemePath != null) {
+                themeCache.getOrPut(resolvedThemePath) { parseThemeData(pkg, resolvedThemePath) }
+            } else inheritedTheme
+
             val clrMap = inheritedClrMap.toMutableMap()
             XmlDomUtils.firstChildByLocalName(root, "clrMap")?.let { cm ->
                 for (attrName in listOf("bg1", "tx1", "bg2", "tx2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6")) {
                     XmlDomUtils.attr(cm, attrName)?.let { clrMap[attrName] = it }
                 }
             }
+            XmlDomUtils.firstChildByLocalName(root, "clrMapOvr")?.let { ovr ->
+                XmlDomUtils.firstChildByLocalName(ovr, "overrideClrMapping")?.let { cm ->
+                    for (attrName in listOf("bg1", "tx1", "bg2", "tx2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6")) {
+                        XmlDomUtils.attr(cm, attrName)?.let { clrMap[attrName] = it }
+                    }
+                }
+            }
 
             val showMasterSp = XmlDomUtils.attr(root, "showMasterSp") != "0"
-            val bg = parseBackground(root, pkg, rels, theme, clrMap)
+            val bg = parseBackground(root, pkg, rels, layerTheme, clrMap)
             val decorative = mutableListOf<SlideElement>()
             val byType = mutableMapOf<String, PlaceholderDefaults>()
             val byIdx = mutableMapOf<String, PlaceholderDefaults>()
+            val staticPhs = mutableListOf<LayoutStaticPlaceholder>()
 
-            val spTree = XmlDomUtils.findAllByLocalName(root, "spTree").firstOrNull()
+            val spTree = XmlDomUtils.firstChildByLocalName(root, "cSld")
+                ?.let { XmlDomUtils.firstChildByLocalName(it, "spTree") }
+                ?: XmlDomUtils.findAllByLocalName(root, "spTree").firstOrNull()
             if (spTree != null) {
-                parseLayerSpTree(spTree, pkg, rels, theme, clrMap, decorative, byType, byIdx)
+                parseLayerSpTree(
+                    spTree = spTree,
+                    pkg = pkg,
+                    rels = rels,
+                    themeData = layerTheme,
+                    clrMap = clrMap,
+                    offsetXPt = 0.0,
+                    offsetYPt = 0.0,
+                    scaleX = 1.0,
+                    scaleY = 1.0,
+                    isLayout = isLayout,
+                    decorative = decorative,
+                    byType = byType,
+                    byIdx = byIdx,
+                    staticPlaceholders = staticPhs
+                )
             }
 
-            val tpl = LayerTemplate(bg, decorative, byType, byIdx, clrMap, showMasterSp)
+            val txStyles = XmlDomUtils.firstChildByLocalName(root, "txStyles")
+            val titleStyle = txStyles?.let { XmlDomUtils.firstChildByLocalName(it, "titleStyle") }
+                ?.let { extractTxStyleDefaults(it, layerTheme.palette, clrMap) }
+            val bodyStyle = txStyles?.let { XmlDomUtils.firstChildByLocalName(it, "bodyStyle") }
+                ?.let { extractTxStyleDefaults(it, layerTheme.palette, clrMap) }
+            val otherStyle = txStyles?.let { XmlDomUtils.firstChildByLocalName(it, "otherStyle") }
+                ?.let { extractTxStyleDefaults(it, layerTheme.palette, clrMap) }
+
+            val tpl = LayerTemplate(
+                themeData = layerTheme,
+                background = bg,
+                decorativeElements = decorative,
+                placeholdersByType = byType,
+                placeholdersByIdx = byIdx,
+                staticPlaceholders = staticPhs,
+                clrMap = clrMap,
+                showMasterSp = showMasterSp,
+                titleStyle = titleStyle,
+                bodyStyle = bodyStyle,
+                otherStyle = otherStyle
+            )
             layerCache[layerPath] = tpl
             return tpl
         }
 
-        val slides = slideTargets.mapNotNull { path ->
-            val sBytes = pkg.getBytes(path) ?: return@mapNotNull null
+        val slides = slideTargets.mapIndexedNotNull { slideIdx, path ->
+            val sBytes = pkg.getBytes(path) ?: return@mapIndexedNotNull null
             val slideFileName = path.substringAfterLast('/')
             val relsPath = "ppt/slides/_rels/$slideFileName.rels"
             val slideRels = parseRels(pkg, relsPath, "ppt/slides/")
@@ -142,15 +252,17 @@ object PptxCodec {
                 val lRels = parseRels(pkg, "ppt/slideLayouts/_rels/$lName.rels", "ppt/slideLayouts/")
                 lRels.values.firstOrNull { it.contains("slideMaster") }
             } ?: pkg.listPaths("ppt/slideMasters/slideMaster").firstOrNull { it.endsWith(".xml") }
-            val masterTpl = masterPath?.let { loadLayer(it) }
-            val layoutTpl = layoutPath?.let { loadLayer(it, masterTpl?.clrMap.orEmpty()) }
+            val masterTpl = masterPath?.let { loadLayer(it, isLayout = false) }
+            val layoutTpl = layoutPath?.let { loadLayer(it, masterTpl?.themeData ?: defaultThemeData, masterTpl?.clrMap.orEmpty(), isLayout = true) }
+            val slideThemeData = layoutTpl?.themeData ?: masterTpl?.themeData ?: defaultThemeData
 
-            parseSlide(sBytes, path, pkg, slideRels, theme, masterTpl, layoutTpl)
+            parseSlide(sBytes, path, slideIdx, pkg, slideRels, slideThemeData, masterTpl, layoutTpl)
         }.toMutableList()
 
         if (slides.isEmpty()) {
             return PresentationDeck.createBlankA4Landscape(fileName).copy(
                 slideSetup = slideSetup,
+                theme = defaultThemeData.palette,
                 originalOoxmlPackage = pkg
             )
         }
@@ -158,7 +270,7 @@ object PptxCodec {
         return PresentationDeck(
             title = fileName,
             slideSetup = slideSetup,
-            theme = theme,
+            theme = defaultThemeData.palette,
             slides = slides,
             originalOoxmlPackage = pkg
         )
@@ -219,46 +331,227 @@ object PptxCodec {
         return pkg.toByteArray()
     }
 
+    private fun isElementHidden(el: Element): Boolean {
+        for (nvName in listOf("nvSpPr", "nvPicPr", "nvGrpSpPr", "nvCxnSpPr", "nvGraphicFramePr")) {
+            val nv = XmlDomUtils.firstChildByLocalName(el, nvName) ?: continue
+            val cNvPr = XmlDomUtils.firstChildByLocalName(nv, "cNvPr") ?: continue
+            if (XmlDomUtils.attr(cNvPr, "hidden") == "1") return true
+        }
+        return false
+    }
+
+    private fun isPromptText(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty()) return true
+        return t.contains("Click to edit", ignoreCase = true) ||
+            t.contains("Edit Master text styles", ignoreCase = true) ||
+            t.contains("Click to add", ignoreCase = true) ||
+            t.contains("Click icon to add", ignoreCase = true) ||
+            t.contains("Insert product photo", ignoreCase = true) ||
+            Regex("^Insert\\s+.*(photo|picture|image).*", RegexOption.IGNORE_CASE).matches(t) ||
+            t.equals("Edit date or title/role", ignoreCase = true) ||
+            t.equals("‹#›") ||
+            t.equals("<#>")
+    }
+
+    private fun selectAlternateContentBranch(altContent: Element): Element? {
+        val choice = XmlDomUtils.firstChildByLocalName(altContent, "Choice")
+        val fallback = XmlDomUtils.firstChildByLocalName(altContent, "Fallback")
+        val req = choice?.let { XmlDomUtils.attr(it, "Requires") }.orEmpty()
+        return if (req == "a14" && choice != null) choice else (fallback ?: choice)
+    }
+
+    private fun resolvePlaceholderDefaults(
+        phType: String?,
+        phIdx: String?,
+        masterTpl: LayerTemplate?,
+        layoutTpl: LayerTemplate?
+    ): PlaceholderDefaults? {
+        val lDef = phIdx?.let { layoutTpl?.placeholdersByIdx?.get(it) }
+            ?: phType?.let { layoutTpl?.placeholdersByType?.get(it) }
+            ?: if (phType == "ctrTitle") layoutTpl?.placeholdersByType?.get("title")
+            else if (phType == null) layoutTpl?.placeholdersByType?.get("body")
+            else null
+
+        val mTypeDef = when (phType) {
+            "ctrTitle", "title" -> masterTpl?.placeholdersByType?.get("ctrTitle") ?: masterTpl?.placeholdersByType?.get("title")
+            "subTitle" -> masterTpl?.placeholdersByType?.get("subTitle")
+            null -> masterTpl?.placeholdersByType?.get("body")
+            else -> masterTpl?.placeholdersByType?.get(phType)
+        }
+        val mIdxDef = if (phType == "subTitle" || phType == "ctrTitle" || phType == "title") {
+            null
+        } else {
+            phIdx?.let { masterTpl?.placeholdersByIdx?.get(it) }
+        }
+        val masterTxStyle = when (phType) {
+            "ctrTitle", "title" -> masterTpl?.titleStyle
+            "subTitle", "body", null -> masterTpl?.bodyStyle
+            else -> masterTpl?.otherStyle
+        }
+        val mCombined = when {
+            mTypeDef != null -> mTypeDef.mergeFallback(masterTxStyle)
+            mIdxDef != null -> mIdxDef.mergeFallback(masterTxStyle)
+            else -> masterTxStyle
+        }
+        return when {
+            lDef != null -> lDef.mergeFallback(mCombined)
+            else -> mCombined
+        }
+    }
+
     private fun parseLayerSpTree(
         spTree: Element,
         pkg: OoxmlPackage,
         rels: Map<String, String>,
-        theme: ThemePalette,
+        themeData: ThemeData,
         clrMap: Map<String, String>,
+        offsetXPt: Double,
+        offsetYPt: Double,
+        scaleX: Double,
+        scaleY: Double,
+        isLayout: Boolean,
         decorative: MutableList<SlideElement>,
         byType: MutableMap<String, PlaceholderDefaults>,
-        byIdx: MutableMap<String, PlaceholderDefaults>
+        byIdx: MutableMap<String, PlaceholderDefaults>,
+        staticPlaceholders: MutableList<LayoutStaticPlaceholder>
     ) {
+        val theme = themeData.palette
         for (child in XmlDomUtils.childElements(spTree)) {
             val local = child.localName ?: child.nodeName.substringAfter(':')
+            if (isElementHidden(child)) continue
             when (local) {
                 "sp" -> {
                     val nvPr = XmlDomUtils.firstChildByLocalName(child, "nvSpPr")
                         ?.let { XmlDomUtils.firstChildByLocalName(it, "nvPr") }
                     val ph = nvPr?.let { XmlDomUtils.firstChildByLocalName(it, "ph") }
                     if (ph != null) {
-                        val phType = XmlDomUtils.attr(ph, "type") ?: "body"
+                        val phType = XmlDomUtils.attr(ph, "type")
                         val phIdx = XmlDomUtils.attr(ph, "idx")
-                        val def = extractPlaceholderDefaults(child, theme, clrMap)
-                        byType[phType] = def
+                        val def = extractPlaceholderDefaults(child, theme, clrMap, phType)
+                        if (phType != null) byType[phType] = def
+                        if (phIdx != null) byIdx[phIdx] = def
+                        if (phType == null && phIdx == null) byType["body"] = def
+                        if (isLayout) {
+                            val hasCustomPrompt = XmlDomUtils.attr(ph, "hasCustomPrompt") == "1"
+                            val isMediaPh = phType in setOf("pic", "obj", "chart", "tbl", "dgm", "media", "clipArt")
+                            val spText = XmlDomUtils.findAllByLocalName(child, "t").joinToString("") { it.textContent.orEmpty() }
+                            val hasBlip = XmlDomUtils.firstChildByLocalName(child, "spPr")
+                                ?.let { XmlDomUtils.firstChildByLocalName(it, "blipFill") } != null
+                            if (!isMediaPh && !hasCustomPrompt && (hasBlip || !isPromptText(spText))) {
+                                staticPlaceholders.add(LayoutStaticPlaceholder(phType, phIdx, child, rels))
+                            }
+                        }
+                    } else {
+                        val startSize = decorative.size
+                        val shape = parseShape(child, pkg, rels, theme, clrMap, null, null, offsetXPt, offsetYPt, scaleX, scaleY, out = decorative)
+                        for (idx in startSize until decorative.size) {
+                            val added = decorative[idx]
+                            if (added is SlideElement.ImageElement) {
+                                decorative[idx] = added.copy(isMasterDecorative = true)
+                            }
+                        }
+                        if (shape != null) {
+                            decorative.add(shape.copy(isMasterDecorative = true))
+                        }
+                    }
+                }
+                "cxnSp" -> parseConnector(child, theme, clrMap, offsetXPt, offsetYPt, scaleX, scaleY)?.let {
+                    decorative.add(it.copy(isMasterDecorative = true))
+                }
+                "pic" -> {
+                    val nvPr = XmlDomUtils.firstChildByLocalName(child, "nvPicPr")
+                        ?.let { XmlDomUtils.firstChildByLocalName(it, "nvPr") }
+                    val ph = nvPr?.let { XmlDomUtils.firstChildByLocalName(it, "ph") }
+                    if (ph != null) {
+                        val phType = XmlDomUtils.attr(ph, "type")
+                        val phIdx = XmlDomUtils.attr(ph, "idx")
+                        val spPr = XmlDomUtils.firstChildByLocalName(child, "spPr")
+                        val xfrm = spPr?.let { XmlDomUtils.firstChildByLocalName(it, "xfrm") }
+                        val off = xfrm?.let { XmlDomUtils.firstChildByLocalName(it, "off") }
+                        val ext = xfrm?.let { XmlDomUtils.firstChildByLocalName(it, "ext") }
+                        val def = PlaceholderDefaults(
+                            phType = phType,
+                            xPt = off?.let { XmlDomUtils.attr(it, "x")?.toLongOrNull() }?.let { UnitConv.emuToPt(it) },
+                            yPt = off?.let { XmlDomUtils.attr(it, "y")?.toLongOrNull() }?.let { UnitConv.emuToPt(it) },
+                            wPt = ext?.let { XmlDomUtils.attr(it, "cx")?.toLongOrNull() }?.let { UnitConv.emuToPt(it) },
+                            hPt = ext?.let { XmlDomUtils.attr(it, "cy")?.toLongOrNull() }?.let { UnitConv.emuToPt(it) }
+                        )
+                        if (phType != null) byType[phType] = def
                         if (phIdx != null) byIdx[phIdx] = def
                     } else {
-                        parseShape(child, pkg, rels, theme, clrMap, null, null, 0.0, 0.0, 1.0, 1.0, out = decorative)?.let {
+                        parsePicture(child, pkg, rels, offsetXPt, offsetYPt, scaleX, scaleY)?.let {
                             decorative.add(it.copy(isMasterDecorative = true))
                         }
                     }
                 }
-                "pic" -> parsePicture(child, pkg, rels, 0.0, 0.0, 1.0, 1.0)?.let {
-                    decorative.add(it.copy(isMasterDecorative = true))
+                "grpSp" -> {
+                    val gt = computeGroupTransform(child, offsetXPt, offsetYPt, scaleX, scaleY)
+                    val gOut = if (gt.hasPostTransform) mutableListOf<SlideElement>() else decorative
+                    parseLayerSpTree(child, pkg, rels, themeData, clrMap, gt.offX, gt.offY, gt.scaleX, gt.scaleY, isLayout, gOut, byType, byIdx, staticPlaceholders)
+                    if (gt.hasPostTransform) {
+                        applyGroupPostTransform(gOut, gt)
+                        decorative.addAll(gOut)
+                    }
+                }
+                "AlternateContent" -> {
+                    val branch = selectAlternateContentBranch(child)
+                    if (branch != null) {
+                        parseLayerSpTree(branch, pkg, rels, themeData, clrMap, offsetXPt, offsetYPt, scaleX, scaleY, isLayout, decorative, byType, byIdx, staticPlaceholders)
+                    }
                 }
             }
         }
     }
 
+    private fun extractLevelStyles(
+        lstStyleRoot: Element,
+        theme: ThemePalette,
+        clrMap: Map<String, String>
+    ): Map<Int, LevelStyle> {
+        val map = mutableMapOf<Int, LevelStyle>()
+        for (lvl in 0..8) {
+            val tag = "lvl${lvl + 1}pPr"
+            val pPr = XmlDomUtils.firstChildByLocalName(lstStyleRoot, tag) ?: continue
+            val algn = XmlDomUtils.attr(pPr, "algn")
+            val align = when (algn) {
+                "ctr" -> TextAlignMode.CENTER
+                "r" -> TextAlignMode.RIGHT
+                "just" -> TextAlignMode.JUSTIFY
+                "l" -> TextAlignMode.LEFT
+                else -> null
+            }
+            val bulleted = when {
+                XmlDomUtils.firstChildByLocalName(pPr, "buNone") != null -> false
+                XmlDomUtils.firstChildByLocalName(pPr, "buChar") != null -> true
+                XmlDomUtils.firstChildByLocalName(pPr, "buAutoNum") != null -> true
+                else -> null
+            }
+            val defRPr = XmlDomUtils.firstChildByLocalName(pPr, "defRPr")
+            val sz = defRPr?.let { XmlDomUtils.attr(it, "sz")?.toFloatOrNull() }?.div(100f)
+            val bold = defRPr?.let { XmlDomUtils.attr(it, "b") }?.let { it == "1" }
+            val allCaps = defRPr?.let { XmlDomUtils.attr(it, "cap") }?.let { it == "all" }
+            val clr = defRPr?.let { resolveRunFillColor(it, theme, clrMap) }
+            map[lvl] = LevelStyle(sz, bold, align, clr, allCaps, bulleted)
+        }
+        return map
+    }
+
+    private fun extractTxStyleDefaults(
+        styleRoot: Element,
+        theme: ThemePalette,
+        clrMap: Map<String, String>
+    ): PlaceholderDefaults? {
+        val levels = extractLevelStyles(styleRoot, theme, clrMap)
+        if (levels.isEmpty()) return null
+        return PlaceholderDefaults(levelStyles = levels)
+    }
+
     private fun extractPlaceholderDefaults(
         sp: Element,
         theme: ThemePalette,
-        clrMap: Map<String, String>
+        clrMap: Map<String, String>,
+        phType: String? = null
     ): PlaceholderDefaults {
         val spPr = XmlDomUtils.firstChildByLocalName(sp, "spPr")
         val xfrm = spPr?.let { XmlDomUtils.firstChildByLocalName(it, "xfrm") }
@@ -274,66 +567,190 @@ object PptxCodec {
         val anchor = when (bodyPr?.let { XmlDomUtils.attr(it, "anchor") }) {
             "ctr" -> TextVerticalAnchor.MIDDLE
             "b" -> TextVerticalAnchor.BOTTOM
-            else -> TextVerticalAnchor.TOP
-        }
-        val lstStyle = txBody?.let { XmlDomUtils.firstChildByLocalName(it, "lstStyle") }
-        val lvl1 = lstStyle?.let { XmlDomUtils.firstChildByLocalName(it, "lvl1pPr") }
-        val algn = lvl1?.let { XmlDomUtils.attr(it, "algn") }
-        val align = when (algn) {
-            "ctr" -> TextAlignMode.CENTER
-            "r" -> TextAlignMode.RIGHT
-            "just" -> TextAlignMode.JUSTIFY
+            "t" -> TextVerticalAnchor.TOP
             else -> null
         }
-        val defRPr = lvl1?.let { XmlDomUtils.firstChildByLocalName(it, "defRPr") }
-        val sz = defRPr?.let { XmlDomUtils.attr(it, "sz")?.toFloatOrNull() }?.div(100f)
-        val bold = defRPr?.let { XmlDomUtils.attr(it, "b") }?.let { it == "1" }
-        val clr = defRPr?.let { XmlDomUtils.firstChildByLocalName(it, "solidFill") }?.let { resolveColor(it, theme, clrMap) }
+        val lInsPt = bodyPr?.let { XmlDomUtils.attr(it, "lIns")?.toLongOrNull() }?.let { UnitConv.emuToPt(it).toFloat() }
+        val tInsPt = bodyPr?.let { XmlDomUtils.attr(it, "tIns")?.toLongOrNull() }?.let { UnitConv.emuToPt(it).toFloat() }
+        val rInsPt = bodyPr?.let { XmlDomUtils.attr(it, "rIns")?.toLongOrNull() }?.let { UnitConv.emuToPt(it).toFloat() }
+        val bInsPt = bodyPr?.let { XmlDomUtils.attr(it, "bIns")?.toLongOrNull() }?.let { UnitConv.emuToPt(it).toFloat() }
+        val shrinkOnOverflow = bodyPr?.let { XmlDomUtils.firstChildByLocalName(it, "normAutofit") != null }
+        val expandToFit = bodyPr?.let { XmlDomUtils.firstChildByLocalName(it, "spAutoFit") != null }
 
-        return PlaceholderDefaults(xPt, yPt, wPt, hPt, anchor, sz, bold, align, clr)
+        val lstStyle = txBody?.let { XmlDomUtils.firstChildByLocalName(it, "lstStyle") }
+        val levels = if (lstStyle != null) extractLevelStyles(lstStyle, theme, clrMap).toMutableMap() else mutableMapOf()
+
+        // Also check first paragraph's pPr/endParaRPr/rPr if lstStyle had no lvl1pPr
+        if (0 !in levels && txBody != null) {
+            val firstP = XmlDomUtils.childElementsByLocalName(txBody, "p").firstOrNull()
+            val pPr = firstP?.let { XmlDomUtils.firstChildByLocalName(it, "pPr") }
+            val algn = pPr?.let { XmlDomUtils.attr(it, "algn") }?.let {
+                when (it) {
+                    "ctr" -> TextAlignMode.CENTER
+                    "r" -> TextAlignMode.RIGHT
+                    "just" -> TextAlignMode.JUSTIFY
+                    "l" -> TextAlignMode.LEFT
+                    else -> null
+                }
+            }
+            val rPr = firstP?.let { XmlDomUtils.firstChildByLocalName(it, "r") }
+                ?.let { XmlDomUtils.firstChildByLocalName(it, "rPr") }
+                ?: firstP?.let { XmlDomUtils.firstChildByLocalName(it, "endParaRPr") }
+            val sz = rPr?.let { XmlDomUtils.attr(it, "sz")?.toFloatOrNull() }?.div(100f)
+            val bold = rPr?.let { XmlDomUtils.attr(it, "b") }?.let { it == "1" }
+            val clr = rPr?.let { resolveRunFillColor(it, theme, clrMap) }
+            if (algn != null || sz != null || bold != null || clr != null) {
+                levels[0] = LevelStyle(sz, bold, algn, clr)
+            }
+        }
+
+        return PlaceholderDefaults(
+            phType = phType,
+            xPt = xPt,
+            yPt = yPt,
+            wPt = wPt,
+            hPt = hPt,
+            anchor = anchor,
+            lInsPt = lInsPt,
+            tInsPt = tInsPt,
+            rInsPt = rInsPt,
+            bInsPt = bInsPt,
+            shrinkOnOverflow = shrinkOnOverflow,
+            expandToFit = expandToFit,
+            levelStyles = levels
+        )
+    }
+
+    private fun parseGradientFill(
+        gradFill: Element,
+        theme: ThemePalette,
+        clrMap: Map<String, String>,
+        phClrArgb: Int? = null
+    ): SlideBackgroundSpec.LinearGradient? {
+        val gsLst = XmlDomUtils.firstChildByLocalName(gradFill, "gsLst") ?: return null
+        val stops = XmlDomUtils.childElementsByLocalName(gsLst, "gs").mapNotNull { gs ->
+            val pos = (XmlDomUtils.attr(gs, "pos")?.toFloatOrNull() ?: 0f) / 100000f
+            val clr = resolveColor(gs, theme, clrMap, phClrArgb) ?: return@mapNotNull null
+            pos.coerceIn(0f, 1f) to clr
+        }.sortedBy { it.first }
+        if (stops.isEmpty()) return null
+        val lin = XmlDomUtils.firstChildByLocalName(gradFill, "lin")
+        val ang = (lin?.let { XmlDomUtils.attr(it, "ang")?.toFloatOrNull() }?.div(60000f)) ?: 135f
+        return SlideBackgroundSpec.LinearGradient(
+            startArgb = stops.first().second,
+            endArgb = stops.last().second,
+            angleDeg = ang,
+            stops = stops
+        )
+    }
+
+    private data class BlipFillInfo(
+        val imageSource: ImageSource,
+        val target: String,
+        val alphaPct: Float,
+        val cropL: Float,
+        val cropT: Float,
+        val cropR: Float,
+        val cropB: Float,
+        val fillL: Float,
+        val fillT: Float,
+        val fillR: Float,
+        val fillB: Float
+    )
+
+    private fun parseBlipFillImage(
+        blipFill: Element,
+        pkg: OoxmlPackage,
+        rels: Map<String, String>
+    ): BlipFillInfo? {
+        val blip = XmlDomUtils.firstChildByLocalName(blipFill, "blip") ?: return null
+        val rId = XmlDomUtils.attr(blip, "embed")?.takeIf { it.isNotBlank() }
+            ?: XmlDomUtils.attr(blip, "link")?.takeIf { it.isNotBlank() }
+            ?: return null
+        val target = rels[rId] ?: return null
+        val imgSrc = resolveImageSource(pkg, target) ?: return null
+        val alphaModFix = XmlDomUtils.firstChildByLocalName(blip, "alphaModFix")
+        val alphaPct = (alphaModFix?.let { XmlDomUtils.attr(it, "amt")?.toFloatOrNull() }?.div(100000f) ?: 1.0f).coerceIn(0f, 1f)
+        val srcRect = XmlDomUtils.firstChildByLocalName(blipFill, "srcRect")
+        val cropL = ((srcRect?.let { XmlDomUtils.attr(it, "l")?.toFloatOrNull() } ?: 0f) / 100000f).coerceIn(-2.0f, 0.98f)
+        val cropT = ((srcRect?.let { XmlDomUtils.attr(it, "t")?.toFloatOrNull() } ?: 0f) / 100000f).coerceIn(-2.0f, 0.98f)
+        val cropR = ((srcRect?.let { XmlDomUtils.attr(it, "r")?.toFloatOrNull() } ?: 0f) / 100000f).coerceIn(-2.0f, 0.98f)
+        val cropB = ((srcRect?.let { XmlDomUtils.attr(it, "b")?.toFloatOrNull() } ?: 0f) / 100000f).coerceIn(-2.0f, 0.98f)
+        val fillRect = XmlDomUtils.firstChildByLocalName(blipFill, "stretch")
+            ?.let { XmlDomUtils.firstChildByLocalName(it, "fillRect") }
+        val fillL = ((fillRect?.let { XmlDomUtils.attr(it, "l")?.toFloatOrNull() } ?: 0f) / 100000f).coerceIn(-1.0f, 0.95f)
+        val fillT = ((fillRect?.let { XmlDomUtils.attr(it, "t")?.toFloatOrNull() } ?: 0f) / 100000f).coerceIn(-1.0f, 0.95f)
+        val fillR = ((fillRect?.let { XmlDomUtils.attr(it, "r")?.toFloatOrNull() } ?: 0f) / 100000f).coerceIn(-1.0f, 0.95f)
+        val fillB = ((fillRect?.let { XmlDomUtils.attr(it, "b")?.toFloatOrNull() } ?: 0f) / 100000f).coerceIn(-1.0f, 0.95f)
+        return BlipFillInfo(imgSrc, target, alphaPct, cropL, cropT, cropR, cropB, fillL, fillT, fillR, fillB)
     }
 
     private fun parseBackground(
         root: Element,
         pkg: OoxmlPackage,
         rels: Map<String, String>,
-        theme: ThemePalette,
+        themeData: ThemeData,
         clrMap: Map<String, String>
     ): SlideBackgroundSpec? {
-        val bgEl = XmlDomUtils.findAllByLocalName(root, "bg").firstOrNull() ?: return null
-        val blip = XmlDomUtils.findAllByLocalName(bgEl, "blip").firstOrNull()
-        if (blip != null) {
-            val rId = XmlDomUtils.attr(blip, "embed")
-            val target = rId?.let { rels[it] }
-            val imgSrc = target?.let { pkg.getImageSource(it) }
-            if (imgSrc != null) return SlideBackgroundSpec.Image(imgSrc)
-        }
-        val gradFill = XmlDomUtils.findAllByLocalName(bgEl, "gradFill").firstOrNull()
-        if (gradFill != null) {
-            val stops = XmlDomUtils.findAllByLocalName(gradFill, "gs").mapNotNull { gs ->
-                resolveColor(gs, theme, clrMap)
+        val theme = themeData.palette
+        val cSld = XmlDomUtils.firstChildByLocalName(root, "cSld") ?: root
+        val bgEl = XmlDomUtils.firstChildByLocalName(cSld, "bg") ?: return null
+
+        val bgPr = XmlDomUtils.firstChildByLocalName(bgEl, "bgPr")
+        if (bgPr != null) {
+            val blipFill = XmlDomUtils.firstChildByLocalName(bgPr, "blipFill")
+            if (blipFill != null) {
+                parseBlipFillImage(blipFill, pkg, rels)?.let { info ->
+                    return SlideBackgroundSpec.Image(
+                        imageSource = info.imageSource,
+                        alphaPct = info.alphaPct,
+                        cropLeftPct = info.cropL,
+                        cropTopPct = info.cropT,
+                        cropRightPct = info.cropR,
+                        cropBottomPct = info.cropB,
+                        fillLeftPct = info.fillL,
+                        fillTopPct = info.fillT,
+                        fillRightPct = info.fillR,
+                        fillBottomPct = info.fillB
+                    )
+                }
             }
-            if (stops.size >= 2) {
-                return SlideBackgroundSpec.LinearGradient(stops.first(), stops.last())
+            val gradFill = XmlDomUtils.firstChildByLocalName(bgPr, "gradFill")
+            if (gradFill != null) {
+                parseGradientFill(gradFill, theme, clrMap)?.let { return it }
+            }
+            val solid = XmlDomUtils.firstChildByLocalName(bgPr, "solidFill")
+            if (solid != null) {
+                resolveColor(solid, theme, clrMap)?.let { return SlideBackgroundSpec.Solid(it) }
             }
         }
-        val solid = XmlDomUtils.findAllByLocalName(bgEl, "solidFill").firstOrNull()
-        if (solid != null) {
-            resolveColor(solid, theme, clrMap)?.let { return SlideBackgroundSpec.Solid(it) }
-        }
+
         val bgRef = XmlDomUtils.firstChildByLocalName(bgEl, "bgRef")
         if (bgRef != null) {
-            resolveColor(bgRef, theme, clrMap)?.let { return SlideBackgroundSpec.Solid(it) }
+            val phClr = resolveColor(bgRef, theme, clrMap)
+            val idx = XmlDomUtils.attr(bgRef, "idx")?.toIntOrNull() ?: 0
+            val styleIdx = if (idx >= 1001) idx - 1001 else idx - 1
+            val styleNode = themeData.bgFillStyleNodes.getOrNull(styleIdx)
+            if (styleNode != null) {
+                val local = styleNode.localName ?: styleNode.nodeName.substringAfter(':')
+                when (local) {
+                    "gradFill" -> parseGradientFill(styleNode, theme, clrMap, phClr)?.let { return it }
+                    "solidFill" -> resolveColor(styleNode, theme, clrMap, phClr)?.let { return SlideBackgroundSpec.Solid(it) }
+                }
+            }
+            if (phClr != null) return SlideBackgroundSpec.Solid(phClr)
         }
         return null
     }
 
-    private fun parseTheme(pkg: OoxmlPackage): ThemePalette {
-        val bytes = pkg.getBytes("ppt/theme/theme1.xml") ?: return ThemePalette()
+    private fun parseThemeData(pkg: OoxmlPackage, themePath: String = "ppt/theme/theme1.xml"): ThemeData {
+        val bytes = pkg.getBytes(themePath) ?: return ThemeData(ThemePalette())
         return try {
             val doc = XmlDomUtils.parse(bytes)
-            val clrScheme = XmlDomUtils.findAllByLocalName(doc.documentElement, "clrScheme").firstOrNull()
-                ?: return ThemePalette()
+            val themeEl = XmlDomUtils.findAllByLocalName(doc.documentElement, "themeElements").firstOrNull()
+                ?: return ThemeData(ThemePalette())
+            val clrScheme = XmlDomUtils.firstChildByLocalName(themeEl, "clrScheme")
+                ?: return ThemeData(ThemePalette())
             fun readClr(tag: String, fallback: Int): Int {
                 val el = XmlDomUtils.firstChildByLocalName(clrScheme, tag) ?: return fallback
                 val srgb = XmlDomUtils.firstChildByLocalName(el, "srgbClr")?.let { XmlDomUtils.attr(it, "val") }
@@ -341,7 +758,7 @@ object PptxCodec {
                 val hex = srgb ?: sys ?: return fallback
                 return (0xFF000000L or (hex.toLongOrNull(16) ?: return fallback)).toInt()
             }
-            ThemePalette(
+            val palette = ThemePalette(
                 dk1 = readClr("dk1", 0xFF0F172A.toInt()),
                 lt1 = readClr("lt1", 0xFFFFFFFF.toInt()),
                 dk2 = readClr("dk2", 0xFF1E293B.toInt()),
@@ -353,28 +770,48 @@ object PptxCodec {
                 accent5 = readClr("accent5", 0xFF0D9488.toInt()),
                 accent6 = readClr("accent6", 0xFFDC2626.toInt())
             )
+            val bgNodes = XmlDomUtils.firstChildByLocalName(themeEl, "fmtScheme")
+                ?.let { XmlDomUtils.firstChildByLocalName(it, "bgFillStyleLst") }
+                ?.let { XmlDomUtils.childElements(it) }
+                .orEmpty()
+            ThemeData(palette, bgNodes)
         } catch (_: Throwable) {
-            ThemePalette()
+            ThemeData(ThemePalette())
         }
     }
 
     private fun parseSlide(
         bytes: ByteArray,
         path: String,
+        slideIndex: Int,
         pkg: OoxmlPackage,
         rels: Map<String, String>,
-        theme: ThemePalette,
+        themeData: ThemeData,
         masterTpl: LayerTemplate?,
         layoutTpl: LayerTemplate?
     ): SlideModel {
         val doc = XmlDomUtils.parse(bytes)
         val root = doc.documentElement
-        val clrMap = masterTpl?.clrMap ?: emptyMap()
+        val theme = themeData.palette
+        val clrMap = (layoutTpl?.clrMap ?: masterTpl?.clrMap ?: emptyMap()).toMutableMap()
+        XmlDomUtils.firstChildByLocalName(root, "clrMapOvr")?.let { ovr ->
+            XmlDomUtils.firstChildByLocalName(ovr, "overrideClrMapping")?.let { cm ->
+                for (attrName in listOf("bg1", "tx1", "bg2", "tx2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6")) {
+                    XmlDomUtils.attr(cm, attrName)?.let { clrMap[attrName] = it }
+                }
+            }
+        }
 
-        val bg = parseBackground(root, pkg, rels, theme, clrMap)
+        val bg = parseBackground(root, pkg, rels, themeData, clrMap)
             ?: layoutTpl?.background
             ?: masterTpl?.background
             ?: SlideBackgroundSpec.Solid(0xFFFFFFFF.toInt())
+
+        val slideBgArgb = when (bg) {
+            is SlideBackgroundSpec.Solid -> bg.colorArgb
+            is SlideBackgroundSpec.LinearGradient -> bg.startArgb
+            is SlideBackgroundSpec.Image -> 0xFFFFFFFF.toInt()
+        }
 
         val elements = mutableListOf<SlideElement>()
         val showMasterSp = XmlDomUtils.attr(root, "showMasterSp") != "0"
@@ -385,7 +822,43 @@ object PptxCodec {
             layoutTpl?.decorativeElements?.let { elements.addAll(it) }
         }
 
-        val spTree = XmlDomUtils.findAllByLocalName(root, "spTree").firstOrNull()
+        val overriddenPhKeys = mutableSetOf<String>()
+        val spTree = XmlDomUtils.firstChildByLocalName(root, "cSld")
+            ?.let { XmlDomUtils.firstChildByLocalName(it, "spTree") }
+            ?: XmlDomUtils.findAllByLocalName(root, "spTree").firstOrNull()
+
+        if (spTree != null) {
+            for (ph in XmlDomUtils.findAllByLocalName(spTree, "ph")) {
+                XmlDomUtils.attr(ph, "type")?.let { overriddenPhKeys.add("T:$it") }
+                XmlDomUtils.attr(ph, "idx")?.let { overriddenPhKeys.add("I:$it") }
+            }
+        }
+
+        // Render un-overridden static layout placeholders (e.g. footer banners on cover layouts)
+        if (layoutTpl != null && layoutTpl.staticPlaceholders.isNotEmpty()) {
+            for (lph in layoutTpl.staticPlaceholders) {
+                val tKey = lph.phType?.let { "T:$it" }
+                val iKey = lph.phIdx?.let { "I:$it" }
+                if ((tKey != null && tKey in overriddenPhKeys) || (iKey != null && iKey in overriddenPhKeys)) continue
+                parseShape(
+                    sp = lph.spElement,
+                    pkg = pkg,
+                    rels = lph.rels,
+                    theme = theme,
+                    clrMap = clrMap,
+                    masterTpl = masterTpl,
+                    layoutTpl = null,
+                    offsetXPt = 0.0,
+                    offsetYPt = 0.0,
+                    scaleX = 1.0,
+                    scaleY = 1.0,
+                    slideBgArgb = slideBgArgb,
+                    slideIndex = slideIndex,
+                    out = elements
+                )?.let { elements.add(it.copy(isMasterDecorative = true)) }
+            }
+        }
+
         if (spTree != null) {
             parseSpTreeChildren(
                 parent = spTree,
@@ -399,6 +872,8 @@ object PptxCodec {
                 offsetYPt = 0.0,
                 scaleX = 1.0,
                 scaleY = 1.0,
+                slideBgArgb = slideBgArgb,
+                slideIndex = slideIndex,
                 out = elements
             )
         }
@@ -431,6 +906,125 @@ object PptxCodec {
         )
     }
 
+    private data class GroupTransform(
+        val offX: Double,
+        val offY: Double,
+        val scaleX: Double,
+        val scaleY: Double,
+        val groupX: Double = 0.0,
+        val groupY: Double = 0.0,
+        val groupW: Double = 0.0,
+        val groupH: Double = 0.0,
+        val rawFlipH: Boolean = false,
+        val rawFlipV: Boolean = false,
+        val rotDeg: Float = 0f
+    ) {
+        val hasPostTransform: Boolean
+            get() = rawFlipH || rawFlipV || (rotDeg > 0.01f && rotDeg < 359.99f)
+    }
+
+    private fun applyGroupPostTransform(elements: MutableList<SlideElement>, gt: GroupTransform) {
+        if (!gt.hasPostTransform || gt.groupW <= 0.0 || gt.groupH <= 0.0) return
+        val gCx = gt.groupX + gt.groupW / 2.0
+        val gCy = gt.groupY + gt.groupH / 2.0
+        val hasRot = gt.rotDeg > 0.01f && gt.rotDeg < 359.99f
+        val rad = Math.toRadians(gt.rotDeg.toDouble())
+        val cosA = kotlin.math.cos(rad)
+        val sinA = kotlin.math.sin(rad)
+
+        for (i in elements.indices) {
+            val el = elements[i]
+            var cx = el.xPt + el.widthPt / 2.0
+            var cy = el.yPt + el.heightPt / 2.0
+            var rot = el.rotationDeg
+            if (gt.rawFlipH) {
+                cx = 2.0 * gCx - cx
+                rot = -rot
+            }
+            if (gt.rawFlipV) {
+                cy = 2.0 * gCy - cy
+                rot = -rot
+            }
+            if (hasRot) {
+                val dx = cx - gCx
+                val dy = cy - gCy
+                cx = gCx + dx * cosA - dy * sinA
+                cy = gCy + dx * sinA + dy * cosA
+                rot += gt.rotDeg
+            }
+            val nx = cx - el.widthPt / 2.0
+            val ny = cy - el.heightPt / 2.0
+            val nRot = ((rot % 360f) + 360f) % 360f
+            elements[i] = when (el) {
+                is SlideElement.ShapeElement -> el.copy(
+                    xPt = nx,
+                    yPt = ny,
+                    rotationDeg = nRot,
+                    flipH = el.flipH xor gt.rawFlipH,
+                    flipV = el.flipV xor gt.rawFlipV
+                )
+                is SlideElement.ImageElement -> el.copy(
+                    xPt = nx,
+                    yPt = ny,
+                    rotationDeg = nRot,
+                    flipH = el.flipH xor gt.rawFlipH,
+                    flipV = el.flipV xor gt.rawFlipV
+                )
+                is SlideElement.TableElement -> el.copy(
+                    xPt = nx,
+                    yPt = ny,
+                    rotationDeg = nRot
+                )
+            }
+        }
+    }
+
+    private fun computeGroupTransform(
+        grpSp: Element,
+        offsetXPt: Double,
+        offsetYPt: Double,
+        scaleX: Double,
+        scaleY: Double
+    ): GroupTransform {
+        val grpPr = XmlDomUtils.firstChildByLocalName(grpSp, "grpSpPr")
+        val xfrm = grpPr?.let { XmlDomUtils.firstChildByLocalName(it, "xfrm") }
+        val off = xfrm?.let { XmlDomUtils.firstChildByLocalName(it, "off") }
+        val ext = xfrm?.let { XmlDomUtils.firstChildByLocalName(it, "ext") }
+        val chOff = xfrm?.let { XmlDomUtils.firstChildByLocalName(it, "chOff") }
+        val chExt = xfrm?.let { XmlDomUtils.firstChildByLocalName(it, "chExt") }
+
+        val gx = UnitConv.emuToPt(off?.let { XmlDomUtils.attr(it, "x")?.toLongOrNull() } ?: 0L)
+        val gy = UnitConv.emuToPt(off?.let { XmlDomUtils.attr(it, "y")?.toLongOrNull() } ?: 0L)
+        val gw = UnitConv.emuToPt(ext?.let { XmlDomUtils.attr(it, "cx")?.toLongOrNull() } ?: 0L)
+        val gh = UnitConv.emuToPt(ext?.let { XmlDomUtils.attr(it, "cy")?.toLongOrNull() } ?: 0L)
+        val cx0 = UnitConv.emuToPt(chOff?.let { XmlDomUtils.attr(it, "x")?.toLongOrNull() } ?: 0L)
+        val cy0 = UnitConv.emuToPt(chOff?.let { XmlDomUtils.attr(it, "y")?.toLongOrNull() } ?: 0L)
+        val cw = UnitConv.emuToPt(chExt?.let { XmlDomUtils.attr(it, "cx")?.toLongOrNull() } ?: 0L)
+        val ch = UnitConv.emuToPt(chExt?.let { XmlDomUtils.attr(it, "cy")?.toLongOrNull() } ?: 0L)
+
+        val rotDeg = (((xfrm?.let { XmlDomUtils.attr(it, "rot")?.toFloatOrNull() } ?: 0f) / 60000f) % 360f + 360f) % 360f
+        val flipH = xfrm?.let { XmlDomUtils.attr(it, "flipH") == "1" } ?: false
+        val flipV = xfrm?.let { XmlDomUtils.attr(it, "flipV") == "1" } ?: false
+
+        val sx = if (cw > 0.0 && gw > 0.0) scaleX * (gw / cw) else scaleX
+        val sy = if (ch > 0.0 && gh > 0.0) scaleY * (gh / ch) else scaleY
+        val nextOffX = offsetXPt + gx * scaleX - cx0 * sx
+        val nextOffY = offsetYPt + gy * scaleY - cy0 * sy
+        return GroupTransform(
+            offX = nextOffX,
+            offY = nextOffY,
+            scaleX = sx,
+            scaleY = sy,
+            groupX = offsetXPt + gx * scaleX,
+            groupY = offsetYPt + gy * scaleY,
+            groupW = gw * scaleX,
+            groupH = gh * scaleY,
+            rawFlipH = flipH,
+            rawFlipV = flipV,
+            rotDeg = rotDeg
+        )
+    }
+
     private fun parseSpTreeChildren(
         parent: Element,
         pkg: OoxmlPackage,
@@ -443,40 +1037,148 @@ object PptxCodec {
         offsetYPt: Double,
         scaleX: Double,
         scaleY: Double,
+        slideBgArgb: Int = 0xFFFFFFFF.toInt(),
+        slideIndex: Int = 0,
         out: MutableList<SlideElement>
     ) {
         for (child in XmlDomUtils.childElements(parent)) {
             val local = child.localName ?: child.nodeName.substringAfter(':')
+            if (isElementHidden(child)) continue
             when (local) {
-                "sp" -> parseShape(child, pkg, rels, theme, clrMap, masterTpl, layoutTpl, offsetXPt, offsetYPt, scaleX, scaleY, out = out)?.let { out.add(it) }
+                "sp" -> parseShape(child, pkg, rels, theme, clrMap, masterTpl, layoutTpl, offsetXPt, offsetYPt, scaleX, scaleY, slideBgArgb, slideIndex, out = out)?.let { out.add(it) }
                 "cxnSp" -> parseConnector(child, theme, clrMap, offsetXPt, offsetYPt, scaleX, scaleY)?.let { out.add(it) }
-                "pic" -> parsePicture(child, pkg, rels, offsetXPt, offsetYPt, scaleX, scaleY)?.let { out.add(it) }
-                "graphicFrame" -> parseTableFrame(child, theme, clrMap, offsetXPt, offsetYPt, scaleX, scaleY)?.let { out.add(it) }
+                "pic" -> parsePicture(child, pkg, rels, offsetXPt, offsetYPt, scaleX, scaleY, masterTpl, layoutTpl)?.let { out.add(it) }
+                "graphicFrame" -> {
+                    val tbl = parseTableFrame(child, theme, clrMap, offsetXPt, offsetYPt, scaleX, scaleY)
+                    if (tbl != null) {
+                        out.add(tbl)
+                    } else {
+                        parseSmartArtOrChartFrame(child, pkg, rels, theme, clrMap, offsetXPt, offsetYPt, scaleX, scaleY, slideBgArgb, slideIndex, out)
+                    }
+                }
                 "grpSp" -> {
-                    val grpPr = XmlDomUtils.firstChildByLocalName(child, "grpSpPr")
-                    val xfrm = grpPr?.let { XmlDomUtils.firstChildByLocalName(it, "xfrm") }
-                    val off = xfrm?.let { XmlDomUtils.firstChildByLocalName(it, "off") }
-                    val ext = xfrm?.let { XmlDomUtils.firstChildByLocalName(it, "ext") }
-                    val chOff = xfrm?.let { XmlDomUtils.firstChildByLocalName(it, "chOff") }
-                    val chExt = xfrm?.let { XmlDomUtils.firstChildByLocalName(it, "chExt") }
-
-                    val gx = UnitConv.emuToPt(off?.let { XmlDomUtils.attr(it, "x")?.toLongOrNull() } ?: 0L)
-                    val gy = UnitConv.emuToPt(off?.let { XmlDomUtils.attr(it, "y")?.toLongOrNull() } ?: 0L)
-                    val gw = UnitConv.emuToPt(ext?.let { XmlDomUtils.attr(it, "cx")?.toLongOrNull() } ?: 0L)
-                    val gh = UnitConv.emuToPt(ext?.let { XmlDomUtils.attr(it, "cy")?.toLongOrNull() } ?: 0L)
-                    val cx0 = UnitConv.emuToPt(chOff?.let { XmlDomUtils.attr(it, "x")?.toLongOrNull() } ?: 0L)
-                    val cy0 = UnitConv.emuToPt(chOff?.let { XmlDomUtils.attr(it, "y")?.toLongOrNull() } ?: 0L)
-                    val cw = UnitConv.emuToPt(chExt?.let { XmlDomUtils.attr(it, "cx")?.toLongOrNull() } ?: 0L)
-                    val ch = UnitConv.emuToPt(chExt?.let { XmlDomUtils.attr(it, "cy")?.toLongOrNull() } ?: 0L)
-
-                    val sx = if (cw > 0.0 && gw > 0.0) scaleX * (gw / cw) else scaleX
-                    val sy = if (ch > 0.0 && gh > 0.0) scaleY * (gh / ch) else scaleY
-                    val nextOffX = offsetXPt + gx * scaleX - cx0 * sx
-                    val nextOffY = offsetYPt + gy * scaleY - cy0 * sy
-
-                    parseSpTreeChildren(child, pkg, rels, theme, clrMap, masterTpl, layoutTpl, nextOffX, nextOffY, sx, sy, out)
+                    val gt = computeGroupTransform(child, offsetXPt, offsetYPt, scaleX, scaleY)
+                    val gOut = if (gt.hasPostTransform) mutableListOf<SlideElement>() else out
+                    parseSpTreeChildren(child, pkg, rels, theme, clrMap, masterTpl, layoutTpl, gt.offX, gt.offY, gt.scaleX, gt.scaleY, slideBgArgb, slideIndex, gOut)
+                    if (gt.hasPostTransform) {
+                        applyGroupPostTransform(gOut, gt)
+                        out.addAll(gOut)
+                    }
+                }
+                "AlternateContent" -> {
+                    val branch = selectAlternateContentBranch(child)
+                    if (branch != null) {
+                        parseSpTreeChildren(branch, pkg, rels, theme, clrMap, masterTpl, layoutTpl, offsetXPt, offsetYPt, scaleX, scaleY, slideBgArgb, slideIndex, out)
+                    }
                 }
             }
+        }
+    }
+
+    private fun parseSmartArtOrChartFrame(
+        gf: Element,
+        pkg: OoxmlPackage,
+        rels: Map<String, String>,
+        theme: ThemePalette,
+        clrMap: Map<String, String>,
+        offsetXPt: Double,
+        offsetYPt: Double,
+        scaleX: Double,
+        scaleY: Double,
+        slideBgArgb: Int,
+        slideIndex: Int,
+        out: MutableList<SlideElement>
+    ) {
+        val xfrm = XmlDomUtils.firstChildByLocalName(gf, "xfrm")
+        val off = xfrm?.let { XmlDomUtils.firstChildByLocalName(it, "off") }
+        val ext = xfrm?.let { XmlDomUtils.firstChildByLocalName(it, "ext") }
+        val gx = offsetXPt + UnitConv.emuToPt(off?.let { XmlDomUtils.attr(it, "x")?.toLongOrNull() } ?: 72L) * scaleX
+        val gy = offsetYPt + UnitConv.emuToPt(off?.let { XmlDomUtils.attr(it, "y")?.toLongOrNull() } ?: 120L) * scaleY
+        val gw = UnitConv.emuToPt(ext?.let { XmlDomUtils.attr(it, "cx")?.toLongOrNull() } ?: UnitConv.ptToEmu(400.0)) * scaleX
+        val gh = UnitConv.emuToPt(ext?.let { XmlDomUtils.attr(it, "cy")?.toLongOrNull() } ?: UnitConv.ptToEmu(220.0)) * scaleY
+
+        // 0. Embedded OLE object preview picture (PDF, Think-Cell, Excel, embedded slide)
+        val oleContainer = XmlDomUtils.findAllByLocalName(gf, "Fallback").firstOrNull() ?: gf
+        val olePic = XmlDomUtils.findAllByLocalName(oleContainer, "oleObj").firstOrNull()
+            ?.let { XmlDomUtils.firstChildByLocalName(it, "pic") }
+        if (olePic != null && !isElementHidden(olePic)) {
+            val parsedPic = parsePicture(olePic, pkg, rels, offsetXPt, offsetYPt, scaleX, scaleY)
+            if (parsedPic != null) {
+                val hasOwnXfrm = XmlDomUtils.firstChildByLocalName(olePic, "spPr")
+                    ?.let { XmlDomUtils.firstChildByLocalName(it, "xfrm") }
+                    ?.let { XmlDomUtils.firstChildByLocalName(it, "off") != null && XmlDomUtils.firstChildByLocalName(it, "ext") != null } == true
+                out.add(
+                    if (hasOwnXfrm) parsedPic else parsedPic.copy(
+                        xPt = gx,
+                        yPt = gy,
+                        widthPt = gw.coerceAtLeast(16.0),
+                        heightPt = gh.coerceAtLeast(16.0)
+                    )
+                )
+                return
+            }
+        }
+
+        // 1. SmartArt diagram drawing fallback (ppt/diagrams/drawing*.xml)
+        val relIds = XmlDomUtils.findAllByLocalName(gf, "relIds").firstOrNull()
+        if (relIds != null) {
+            val dmRid = XmlDomUtils.attr(relIds, "dm")
+            val dmTarget = dmRid?.let { rels[it] }
+            val numMatch = dmTarget?.let { Regex("(\\d+)\\.xml$").find(it)?.groupValues?.get(1) }
+            val drawingPath = rels.values.firstOrNull {
+                it.contains("diagrams/drawing") && (numMatch == null || it.endsWith("drawing$numMatch.xml"))
+            }
+            val dBytes = drawingPath?.let { pkg.getBytes(it) }
+            if (dBytes != null) {
+                val dDoc = XmlDomUtils.parse(dBytes)
+                val dSpTree = XmlDomUtils.findAllByLocalName(dDoc.documentElement, "spTree").firstOrNull()
+                if (dSpTree != null) {
+                    val dFileName = drawingPath.substringAfterLast('/')
+                    val dRels = parseRels(pkg, "ppt/diagrams/_rels/$dFileName.rels", "ppt/diagrams/")
+                    val mergedRels = rels + dRels
+                    val hasSlideSpaceCoords = XmlDomUtils.findAllByLocalName(dSpTree, "off").any { offEl ->
+                        val ox = UnitConv.emuToPt(XmlDomUtils.attr(offEl, "x")?.toLongOrNull() ?: 0L)
+                        val oy = UnitConv.emuToPt(XmlDomUtils.attr(offEl, "y")?.toLongOrNull() ?: 0L)
+                        (gx > 20.0 && ox >= gx * 0.5) || (gy > 20.0 && oy >= gy * 0.5)
+                    }
+                    val dOffX = if (hasSlideSpaceCoords) offsetXPt else gx
+                    val dOffY = if (hasSlideSpaceCoords) offsetYPt else gy
+                    parseSpTreeChildren(dSpTree, pkg, mergedRels, theme, clrMap, null, null, dOffX, dOffY, scaleX, scaleY, slideBgArgb, slideIndex, out)
+                    return
+                }
+            }
+        }
+
+        // 2. Chart summary card
+        val chartEl = XmlDomUtils.findAllByLocalName(gf, "chart").firstOrNull()
+        if (chartEl != null) {
+            val cRid = XmlDomUtils.attr(chartEl, "id")
+            val cTarget = cRid?.let { rels[it] }
+            val titleText = cTarget?.let { pkg.getBytes(it) }?.let { cb ->
+                val cDoc = XmlDomUtils.parse(cb)
+                val titleEl = XmlDomUtils.findAllByLocalName(cDoc.documentElement, "title").firstOrNull()
+                val t = titleEl?.let { XmlDomUtils.findAllByLocalName(it, "t").joinToString(" ") { n -> n.textContent.orEmpty() }.trim() }
+                t?.takeIf { it.isNotBlank() }
+            } ?: "Chart"
+            out.add(
+                SlideElement.ShapeElement(
+                    xPt = gx,
+                    yPt = gy,
+                    widthPt = gw.coerceAtLeast(80.0),
+                    heightPt = gh.coerceAtLeast(60.0),
+                    shapeKind = ShapeKind.ROUNDED_RECT,
+                    fillColorArgb = theme.lt2,
+                    strokeColorArgb = theme.accent1,
+                    strokeWidthPt = 1.2f,
+                    verticalAnchor = TextVerticalAnchor.MIDDLE,
+                    paragraphs = listOf(
+                        SlideTextParagraph(
+                            runs = listOf(TextRunSpec("[Chart] $titleText", fontSizePt = 14f, bold = true, colorArgb = theme.dk1)),
+                            alignment = TextAlignMode.CENTER
+                        )
+                    )
+                )
+            )
         }
     }
 
@@ -497,8 +1199,14 @@ object PptxCodec {
         val yPt = offsetYPt + UnitConv.emuToPt(off?.let { XmlDomUtils.attr(it, "y")?.toLongOrNull() } ?: 0L) * scaleY
         val wPt = UnitConv.emuToPt(ext?.let { XmlDomUtils.attr(it, "cx")?.toLongOrNull() } ?: 0L) * scaleX
         val hPt = UnitConv.emuToPt(ext?.let { XmlDomUtils.attr(it, "cy")?.toLongOrNull() } ?: 0L) * scaleY
+        val flipH = XmlDomUtils.attr(xfrm, "flipH") == "1"
+        val flipV = XmlDomUtils.attr(xfrm, "flipV") == "1"
         val ln = XmlDomUtils.firstChildByLocalName(spPr, "ln")
-        val stroke = ln?.let { XmlDomUtils.firstChildByLocalName(it, "solidFill") }?.let { resolveColor(it, theme, clrMap) } ?: theme.dk1
+        if (ln != null && XmlDomUtils.firstChildByLocalName(ln, "noFill") != null) return null
+        val styleLnRef = XmlDomUtils.firstChildByLocalName(cxn, "style")?.let { XmlDomUtils.firstChildByLocalName(it, "lnRef") }
+        val stroke = ln?.let { XmlDomUtils.firstChildByLocalName(it, "solidFill") }?.let { resolveColor(it, theme, clrMap) }
+            ?: styleLnRef?.takeIf { XmlDomUtils.attr(it, "idx") != "0" }?.let { resolveColor(it, theme, clrMap) }
+            ?: theme.dk1
         val strokeW = ln?.let { XmlDomUtils.attr(it, "w")?.toLongOrNull() }?.let { UnitConv.emuToPt(it).toFloat() } ?: 1.5f
         return SlideElement.ShapeElement(
             xPt = xPt,
@@ -507,8 +1215,62 @@ object PptxCodec {
             heightPt = hPt.coerceAtLeast(1.0),
             shapeKind = ShapeKind.LINE,
             strokeColorArgb = stroke,
-            strokeWidthPt = strokeW
+            strokeWidthPt = strokeW,
+            flipH = flipH,
+            flipV = flipV
         )
+    }
+
+    private fun parseCustomGeometry(spPr: Element, fallbackW: Double, fallbackH: Double): CustomGeometrySpec? {
+        val custGeom = XmlDomUtils.firstChildByLocalName(spPr, "custGeom") ?: return null
+        val pathLst = XmlDomUtils.firstChildByLocalName(custGeom, "pathLst") ?: return null
+        val pathEl = XmlDomUtils.firstChildByLocalName(pathLst, "path") ?: return null
+        val pw = XmlDomUtils.attr(pathEl, "w")?.toDoubleOrNull()?.takeIf { it > 0.0 }
+            ?: UnitConv.ptToEmu(fallbackW.coerceAtLeast(1.0)).toDouble()
+        val ph = XmlDomUtils.attr(pathEl, "h")?.toDoubleOrNull()?.takeIf { it > 0.0 }
+            ?: UnitConv.ptToEmu(fallbackH.coerceAtLeast(1.0)).toDouble()
+
+        val cmds = mutableListOf<CustomPathCmd>()
+        for (cmdEl in XmlDomUtils.childElements(pathEl)) {
+            when (cmdEl.localName ?: cmdEl.nodeName.substringAfter(':')) {
+                "moveTo" -> {
+                    val pt = XmlDomUtils.firstChildByLocalName(cmdEl, "pt") ?: continue
+                    val x = XmlDomUtils.attr(pt, "x")?.toDoubleOrNull() ?: continue
+                    val y = XmlDomUtils.attr(pt, "y")?.toDoubleOrNull() ?: continue
+                    cmds.add(CustomPathCmd.MoveTo(x, y))
+                }
+                "lnTo" -> {
+                    val pt = XmlDomUtils.firstChildByLocalName(cmdEl, "pt") ?: continue
+                    val x = XmlDomUtils.attr(pt, "x")?.toDoubleOrNull() ?: continue
+                    val y = XmlDomUtils.attr(pt, "y")?.toDoubleOrNull() ?: continue
+                    cmds.add(CustomPathCmd.LineTo(x, y))
+                }
+                "cubicBezTo" -> {
+                    val pts = XmlDomUtils.childElementsByLocalName(cmdEl, "pt")
+                    if (pts.size >= 3) {
+                        val x1 = XmlDomUtils.attr(pts[0], "x")?.toDoubleOrNull() ?: continue
+                        val y1 = XmlDomUtils.attr(pts[0], "y")?.toDoubleOrNull() ?: continue
+                        val x2 = XmlDomUtils.attr(pts[1], "x")?.toDoubleOrNull() ?: continue
+                        val y2 = XmlDomUtils.attr(pts[1], "y")?.toDoubleOrNull() ?: continue
+                        val x = XmlDomUtils.attr(pts[2], "x")?.toDoubleOrNull() ?: continue
+                        val y = XmlDomUtils.attr(pts[2], "y")?.toDoubleOrNull() ?: continue
+                        cmds.add(CustomPathCmd.CubicTo(x1, y1, x2, y2, x, y))
+                    }
+                }
+                "quadBezTo" -> {
+                    val pts = XmlDomUtils.childElementsByLocalName(cmdEl, "pt")
+                    if (pts.size >= 2) {
+                        val x1 = XmlDomUtils.attr(pts[0], "x")?.toDoubleOrNull() ?: continue
+                        val y1 = XmlDomUtils.attr(pts[0], "y")?.toDoubleOrNull() ?: continue
+                        val x = XmlDomUtils.attr(pts[1], "x")?.toDoubleOrNull() ?: continue
+                        val y = XmlDomUtils.attr(pts[1], "y")?.toDoubleOrNull() ?: continue
+                        cmds.add(CustomPathCmd.QuadTo(x1, y1, x, y))
+                    }
+                }
+                "close" -> cmds.add(CustomPathCmd.Close)
+            }
+        }
+        return if (cmds.isNotEmpty()) CustomGeometrySpec(pw, ph, cmds) else null
     }
 
     private fun parseShape(
@@ -523,27 +1285,21 @@ object PptxCodec {
         offsetYPt: Double,
         scaleX: Double,
         scaleY: Double,
+        slideBgArgb: Int = 0xFFFFFFFF.toInt(),
+        slideIndex: Int = 0,
         out: MutableList<SlideElement>? = null
     ): SlideElement.ShapeElement? {
         val nvPr = XmlDomUtils.firstChildByLocalName(sp, "nvSpPr")
             ?.let { XmlDomUtils.firstChildByLocalName(it, "nvPr") }
         val ph = nvPr?.let { XmlDomUtils.firstChildByLocalName(it, "ph") }
-        val phType = ph?.let { XmlDomUtils.attr(it, "type") ?: "body" }
+        val phType = ph?.let { XmlDomUtils.attr(it, "type") }
         val phIdx = ph?.let { XmlDomUtils.attr(it, "idx") }
 
-        val phDef = if (ph != null) {
-            val lDef = (phIdx?.let { layoutTpl?.placeholdersByIdx?.get(it) }
-                ?: phType?.let { layoutTpl?.placeholdersByType?.get(it) })
-            val mDef = (phIdx?.let { masterTpl?.placeholdersByIdx?.get(it) }
-                ?: phType?.let { masterTpl?.placeholdersByType?.get(it) })
-            when {
-                lDef != null -> lDef.mergeFallback(mDef)
-                else -> mDef
-            }
-        } else null
+        val phDef = if (ph != null) resolvePlaceholderDefaults(phType, phIdx, masterTpl, layoutTpl) else null
 
-        val spPr = XmlDomUtils.firstChildByLocalName(sp, "spPr") ?: return null
-        val xfrm = XmlDomUtils.firstChildByLocalName(spPr, "xfrm")
+        val spPr = XmlDomUtils.firstChildByLocalName(sp, "spPr")
+        if (spPr == null && ph == null) return null
+        val xfrm = spPr?.let { XmlDomUtils.firstChildByLocalName(it, "xfrm") }
         val off = xfrm?.let { XmlDomUtils.firstChildByLocalName(it, "off") }
         val ext = xfrm?.let { XmlDomUtils.firstChildByLocalName(it, "ext") }
 
@@ -557,14 +1313,17 @@ object PptxCodec {
         val wPt = rawW * scaleX
         val hPt = rawH * scaleY
         val rot = (xfrm?.let { XmlDomUtils.attr(it, "rot")?.toFloatOrNull() } ?: 0f) / 60000f
+        val flipH = xfrm?.let { XmlDomUtils.attr(it, "flipH") == "1" } ?: false
+        val flipV = xfrm?.let { XmlDomUtils.attr(it, "flipV") == "1" } ?: false
 
-        // Support <p:spPr><a:blipFill> image-filled shapes
-        val blipFill = XmlDomUtils.firstChildByLocalName(spPr, "blipFill")
-        val blip = blipFill?.let { XmlDomUtils.firstChildByLocalName(it, "blip") }
-        val blipRid = blip?.let { XmlDomUtils.attr(it, "embed") }
-        val blipTarget = blipRid?.let { rels[it] }
-        val blipImg = blipTarget?.let { pkg.getImageSource(it) }
-        if (blipImg != null && out != null) {
+        val custGeom = spPr?.let { parseCustomGeometry(it, rawW, rawH) }
+        val prst = spPr?.let { XmlDomUtils.firstChildByLocalName(it, "prstGeom") }?.let { XmlDomUtils.attr(it, "prst") } ?: "rect"
+        val shapeKind = ShapeKind.entries.firstOrNull { it.prstGeom == prst } ?: ShapeKind.RECTANGLE
+
+        // Support <p:spPr><a:blipFill> image-filled shapes (suppress shape fillRef overpainting!)
+        val blipFill = spPr?.let { XmlDomUtils.firstChildByLocalName(it, "blipFill") }
+        val blipImgInfo = blipFill?.let { parseBlipFillImage(it, pkg, rels) }
+        if (blipImgInfo != null && out != null) {
             out.add(
                 SlideElement.ImageElement(
                     xPt = xPt,
@@ -572,21 +1331,70 @@ object PptxCodec {
                     widthPt = wPt,
                     heightPt = hPt,
                     rotationDeg = rot,
-                    mimeType = if (blipTarget.endsWith("jpg", true) || blipTarget.endsWith("jpeg", true)) "image/jpeg" else "image/png",
-                    mediaPath = blipTarget,
-                    imageSource = blipImg
+                    mimeType = if (blipImgInfo.target.endsWith("jpg", true) || blipImgInfo.target.endsWith("jpeg", true)) "image/jpeg" else "image/png",
+                    mediaPath = blipImgInfo.target,
+                    imageSource = blipImgInfo.imageSource,
+                    alphaPct = blipImgInfo.alphaPct,
+                    cropLeftPct = blipImgInfo.cropL,
+                    cropTopPct = blipImgInfo.cropT,
+                    cropRightPct = blipImgInfo.cropR,
+                    cropBottomPct = blipImgInfo.cropB,
+                    flipH = flipH,
+                    flipV = flipV,
+                    fillLeftPct = blipImgInfo.fillL,
+                    fillTopPct = blipImgInfo.fillT,
+                    fillRightPct = blipImgInfo.fillR,
+                    fillBottomPct = blipImgInfo.fillB,
+                    clipShapeKind = if (custGeom == null && shapeKind != ShapeKind.RECTANGLE) shapeKind else null,
+                    clipCustomGeometry = custGeom
                 )
             )
         }
 
-        val prst = XmlDomUtils.firstChildByLocalName(spPr, "prstGeom")?.let { XmlDomUtils.attr(it, "prst") } ?: "rect"
-        val shapeKind = ShapeKind.entries.firstOrNull { it.prstGeom == prst } ?: ShapeKind.RECTANGLE
-        val fill = XmlDomUtils.firstChildByLocalName(spPr, "solidFill")?.let { resolveColor(it, theme, clrMap) }
-        val ln = XmlDomUtils.firstChildByLocalName(spPr, "ln")
+        val useBgFill = XmlDomUtils.attr(sp, "useBgFill") == "1"
+        val styleEl = XmlDomUtils.firstChildByLocalName(sp, "style")
+        val hasNoFill = blipImgInfo != null || (spPr != null && XmlDomUtils.firstChildByLocalName(spPr, "noFill") != null)
+        var fillGradEnd: Int? = null
+        var gradStops: List<Pair<Float, Int>> = emptyList()
+        var gradAngle = 90f
+
+        val fill = if (useBgFill) {
+            null
+        } else if (hasNoFill) {
+            null
+        } else {
+            val solid = spPr?.let { XmlDomUtils.firstChildByLocalName(it, "solidFill") }?.let { resolveColor(it, theme, clrMap) }
+            if (solid != null) {
+                solid
+            } else {
+                val gradFill = spPr?.let { XmlDomUtils.firstChildByLocalName(it, "gradFill") }
+                val parsedGrad = gradFill?.let { parseGradientFill(it, theme, clrMap) }
+                if (parsedGrad != null) {
+                    fillGradEnd = parsedGrad.endArgb
+                    gradStops = parsedGrad.stops
+                    gradAngle = parsedGrad.angleDeg
+                    parsedGrad.startArgb
+                } else {
+                    styleEl?.let { XmlDomUtils.firstChildByLocalName(it, "fillRef") }
+                        ?.takeIf { XmlDomUtils.attr(it, "idx") != "0" }
+                        ?.let { resolveColor(it, theme, clrMap) }
+                }
+            }
+        }
+
+        val ln = spPr?.let { XmlDomUtils.firstChildByLocalName(it, "ln") }
         val stroke = if (ln != null && XmlDomUtils.firstChildByLocalName(ln, "noFill") == null) {
             XmlDomUtils.firstChildByLocalName(ln, "solidFill")?.let { resolveColor(it, theme, clrMap) }
+        } else if (ln == null && !useBgFill && blipImgInfo == null) {
+            styleEl?.let { XmlDomUtils.firstChildByLocalName(it, "lnRef") }
+                ?.takeIf { XmlDomUtils.attr(it, "idx") != "0" }
+                ?.let { resolveColor(it, theme, clrMap) }
         } else null
         val strokeW = ln?.let { XmlDomUtils.attr(it, "w")?.toLongOrNull() }?.let { UnitConv.emuToPt(it).toFloat() } ?: 1.5f
+
+        val fontRefColor = styleEl?.let { XmlDomUtils.firstChildByLocalName(it, "fontRef") }
+            ?.takeIf { XmlDomUtils.attr(it, "idx") != "none" }
+            ?.let { resolveColor(it, theme, clrMap) }
 
         val txBody = XmlDomUtils.firstChildByLocalName(sp, "txBody")
         val bodyPr = txBody?.let { XmlDomUtils.firstChildByLocalName(it, "bodyPr") }
@@ -598,21 +1406,57 @@ object PptxCodec {
         }
         val normAutofit = bodyPr?.let { XmlDomUtils.firstChildByLocalName(it, "normAutofit") }
         val spAutofit = bodyPr?.let { XmlDomUtils.firstChildByLocalName(it, "spAutoFit") } != null
+        val noAutofit = bodyPr?.let { XmlDomUtils.firstChildByLocalName(it, "noAutofit") } != null
+        val noTextWrap = bodyPr?.let { XmlDomUtils.attr(it, "wrap") == "none" } ?: false
         val fontScale = normAutofit?.let { XmlDomUtils.attr(it, "fontScale")?.toFloatOrNull() }?.div(100000f) ?: 1.0f
-        val lIns = bodyPr?.let { XmlDomUtils.attr(it, "lIns")?.toLongOrNull() }?.let { UnitConv.emuToPt(it).toFloat() } ?: 7.2f
-        val tIns = bodyPr?.let { XmlDomUtils.attr(it, "tIns")?.toLongOrNull() }?.let { UnitConv.emuToPt(it).toFloat() } ?: 3.6f
-        val rIns = bodyPr?.let { XmlDomUtils.attr(it, "rIns")?.toLongOrNull() }?.let { UnitConv.emuToPt(it).toFloat() } ?: 7.2f
-        val bIns = bodyPr?.let { XmlDomUtils.attr(it, "bIns")?.toLongOrNull() }?.let { UnitConv.emuToPt(it).toFloat() } ?: 3.6f
+        val lIns = bodyPr?.let { XmlDomUtils.attr(it, "lIns")?.toLongOrNull() }?.let { UnitConv.emuToPt(it).toFloat() } ?: phDef?.lInsPt ?: 7.2f
+        val tIns = bodyPr?.let { XmlDomUtils.attr(it, "tIns")?.toLongOrNull() }?.let { UnitConv.emuToPt(it).toFloat() } ?: phDef?.tInsPt ?: 3.6f
+        val rIns = bodyPr?.let { XmlDomUtils.attr(it, "rIns")?.toLongOrNull() }?.let { UnitConv.emuToPt(it).toFloat() } ?: phDef?.rInsPt ?: 7.2f
+        val bIns = bodyPr?.let { XmlDomUtils.attr(it, "bIns")?.toLongOrNull() }?.let { UnitConv.emuToPt(it).toFloat() } ?: phDef?.bInsPt ?: 3.6f
 
-        val defaultSz = phDef?.fontSizePt ?: if (phType == "ctrTitle" || phType == "title") 32f else 18f
-        val defaultBold = phDef?.bold ?: (phType == "ctrTitle" || phType == "title")
-        val defaultAlign = phDef?.alignment ?: if (phType == "ctrTitle" || phType == "subTitle") TextAlignMode.CENTER else TextAlignMode.LEFT
-        val defaultColor = phDef?.colorArgb ?: 0xFF0F172A.toInt()
+        val lstStyle = txBody?.let { XmlDomUtils.firstChildByLocalName(it, "lstStyle") }
+        val shapeLevelStyles = if (lstStyle != null) extractLevelStyles(lstStyle, theme, clrMap) else emptyMap()
+
+        val midX = xPt + wPt * 0.5
+        val midY = yPt + hPt * 0.5
+        val underlyingBannerFill = if ((fill == null || ((fill ushr 24) and 0xFF) < 128) && out != null) {
+            out.asReversed().firstOrNull { prev ->
+                prev is SlideElement.ShapeElement &&
+                    prev.fillColorArgb != null &&
+                    ((prev.fillColorArgb ushr 24) and 0xFF) >= 160 &&
+                    midX >= prev.xPt && midX <= prev.xPt + prev.widthPt &&
+                    midY >= prev.yPt && midY <= prev.yPt + prev.heightPt
+            }?.let { (it as SlideElement.ShapeElement).fillColorArgb }
+        } else null
+        val refSurfaceArgb = when {
+            fill != null && ((fill ushr 24) and 0xFF) >= 128 -> fill
+            underlyingBannerFill != null -> underlyingBannerFill
+            else -> slideBgArgb
+        }
+        val contrastDefault = if (isDarkColor(refSurfaceArgb)) 0xFFFFFFFF.toInt() else theme.dk1
 
         val paragraphs = mutableListOf<SlideTextParagraph>()
         if (txBody != null) {
             for (pEl in XmlDomUtils.childElementsByLocalName(txBody, "p")) {
                 val pPr = XmlDomUtils.firstChildByLocalName(pEl, "pPr")
+                val lvl = pPr?.let { XmlDomUtils.attr(it, "lvl")?.toIntOrNull() }?.coerceIn(0, 8) ?: 0
+                val shapeLvlStyle = shapeLevelStyles[lvl] ?: shapeLevelStyles[0]
+                val phLvlStyle = phDef?.level(lvl)
+
+                val defaultSz = shapeLvlStyle?.fontSizePt
+                    ?: phLvlStyle?.fontSizePt
+                    ?: if (phType == "ctrTitle" || phType == "title") 32f else 18f
+                val defaultBold = shapeLvlStyle?.bold
+                    ?: phLvlStyle?.bold
+                    ?: (phType == "ctrTitle" || phType == "title")
+                val defaultAlign = shapeLvlStyle?.alignment
+                    ?: phLvlStyle?.alignment
+                    ?: if (phType == "ctrTitle" || phType == "subTitle") TextAlignMode.CENTER else TextAlignMode.LEFT
+                val defaultColor = shapeLvlStyle?.colorArgb
+                    ?: fontRefColor
+                    ?: phLvlStyle?.colorArgb
+                    ?: contrastDefault
+
                 val algn = pPr?.let { XmlDomUtils.attr(it, "algn") }
                 val align = when (algn) {
                     "ctr" -> TextAlignMode.CENTER
@@ -621,22 +1465,45 @@ object PptxCodec {
                     "l" -> TextAlignMode.LEFT
                     else -> defaultAlign
                 }
-                val bulleted = pPr?.let { XmlDomUtils.firstChildByLocalName(it, "buChar") != null || XmlDomUtils.firstChildByLocalName(it, "buAutoNum") != null } ?: false
+                val pDefRPr = pPr?.let { XmlDomUtils.firstChildByLocalName(it, "defRPr") }
+                val endParaRPr = XmlDomUtils.firstChildByLocalName(pEl, "endParaRPr")
+                val pSz = pDefRPr?.let { XmlDomUtils.attr(it, "sz")?.toFloatOrNull() }?.div(100f) ?: defaultSz
+                val pBold = pDefRPr?.let { XmlDomUtils.attr(it, "b") }?.let { it == "1" } ?: defaultBold
+                val pColor = pDefRPr?.let { resolveRunFillColor(it, theme, clrMap) } ?: defaultColor
+                val pAllCaps = pDefRPr?.let { XmlDomUtils.attr(it, "cap") == "all" } ?: phLvlStyle?.allCaps ?: false
+
+                val bulleted = when {
+                    pPr?.let { XmlDomUtils.firstChildByLocalName(it, "buNone") != null } == true -> false
+                    pPr?.let { XmlDomUtils.firstChildByLocalName(it, "buChar") != null || XmlDomUtils.firstChildByLocalName(it, "buAutoNum") != null } == true -> true
+                    else -> shapeLvlStyle?.bulleted ?: phLvlStyle?.bulleted ?: false
+                }
+
+                val spcBefPts = pPr?.let { XmlDomUtils.firstChildByLocalName(it, "spcBef") }
+                    ?.let { XmlDomUtils.firstChildByLocalName(it, "spcPts") }
+                    ?.let { XmlDomUtils.attr(it, "val")?.toFloatOrNull()?.div(100f) } ?: 0f
+                val spcAftPts = pPr?.let { XmlDomUtils.firstChildByLocalName(it, "spcAft") }
+                    ?.let { XmlDomUtils.firstChildByLocalName(it, "spcPts") }
+                    ?.let { XmlDomUtils.attr(it, "val")?.toFloatOrNull()?.div(100f) } ?: 0f
+
                 val runs = mutableListOf<TextRunSpec>()
                 for (childNode in XmlDomUtils.childElements(pEl)) {
                     val cLocal = childNode.localName ?: childNode.nodeName.substringAfter(':')
                     when (cLocal) {
                         "r", "fld" -> {
-                            val txt = XmlDomUtils.firstChildByLocalName(childNode, "t")?.textContent.orEmpty()
+                            var txt = XmlDomUtils.firstChildByLocalName(childNode, "t")?.textContent.orEmpty()
+                            if (cLocal == "fld" && XmlDomUtils.attr(childNode, "type") == "slidenum") {
+                                txt = (slideIndex + 1).toString()
+                            }
                             val rPr = XmlDomUtils.firstChildByLocalName(childNode, "rPr")
-                            val sz = rPr?.let { XmlDomUtils.attr(it, "sz")?.toFloatOrNull() }?.div(100f) ?: defaultSz
-                            val bold = rPr?.let { XmlDomUtils.attr(it, "b") }?.let { it == "1" } ?: defaultBold
+                            val sz = rPr?.let { XmlDomUtils.attr(it, "sz")?.toFloatOrNull() }?.div(100f) ?: pSz
+                            val bold = rPr?.let { XmlDomUtils.attr(it, "b") }?.let { it == "1" } ?: pBold
                             val italic = rPr?.let { XmlDomUtils.attr(it, "i") == "1" } ?: false
                             val underline = rPr?.let { XmlDomUtils.attr(it, "u") }?.let { it != "none" } ?: false
+                            val allCaps = rPr?.let { XmlDomUtils.attr(it, "cap") == "all" } ?: pAllCaps
+                            if (allCaps) txt = txt.uppercase()
                             val fontFam = rPr?.let { XmlDomUtils.firstChildByLocalName(it, "latin") }
                                 ?.let { XmlDomUtils.attr(it, "typeface") } ?: "Calibri"
-                            val color = rPr?.let { XmlDomUtils.firstChildByLocalName(it, "solidFill") }
-                                ?.let { resolveColor(it, theme, clrMap) } ?: defaultColor
+                            val color = rPr?.let { resolveRunFillColor(it, theme, clrMap) } ?: pColor
                             runs.add(
                                 TextRunSpec(
                                     text = txt,
@@ -649,16 +1516,53 @@ object PptxCodec {
                                 )
                             )
                         }
-                        "br" -> runs.add(TextRunSpec(text = "\n", fontSizePt = defaultSz))
+                        "br" -> runs.add(TextRunSpec(text = "\n", fontSizePt = pSz))
+                        "m" -> {
+                            val mathText = XmlDomUtils.findAllByLocalName(childNode, "t").joinToString("") { it.textContent.orEmpty() }
+                            if (mathText.isNotEmpty()) {
+                                runs.add(TextRunSpec(text = mathText, fontSizePt = pSz, colorArgb = pColor))
+                            }
+                        }
                     }
                 }
-                if (runs.isNotEmpty()) paragraphs.add(SlideTextParagraph(runs, align, bulleted))
+                if (runs.isNotEmpty()) {
+                    paragraphs.add(
+                        SlideTextParagraph(
+                            runs = runs,
+                            alignment = align,
+                            bulleted = bulleted,
+                            spaceBeforePt = spcBefPts,
+                            spaceAfterPt = spcAftPts,
+                            allCaps = pAllCaps
+                        )
+                    )
+                } else {
+                    val endSz = endParaRPr?.let { XmlDomUtils.attr(it, "sz")?.toFloatOrNull() }?.div(100f) ?: pSz
+                    paragraphs.add(
+                        SlideTextParagraph(
+                            runs = listOf(TextRunSpec("", fontSizePt = endSz)),
+                            alignment = align,
+                            spaceBeforePt = spcBefPts,
+                            spaceAfterPt = spcAftPts,
+                            isSpacerOnly = true
+                        )
+                    )
+                }
             }
         }
 
-        if (ph != null && paragraphs.isEmpty() && fill == null && stroke == null) {
+        // Trim leading/trailing spacer-only paragraphs if no real text exists
+        val hasRealText = paragraphs.any { !it.isSpacerOnly && it.fullText().isNotBlank() }
+        val finalParagraphs = if (hasRealText) paragraphs else emptyList()
+
+        if (ph != null && finalParagraphs.isEmpty() && fill == null && stroke == null) {
             return null
         }
+        if (blipImgInfo != null && finalParagraphs.isEmpty() && stroke == null) {
+            return null
+        }
+
+        val expandShape = spAutofit || (phDef?.expandToFit == true && normAutofit == null && !noAutofit)
 
         return SlideElement.ShapeElement(
             xPt = xPt,
@@ -668,18 +1572,163 @@ object PptxCodec {
             rotationDeg = rot,
             shapeKind = shapeKind,
             fillColorArgb = fill,
+            fillGradientEndArgb = fillGradEnd,
+            gradientStops = gradStops,
+            gradientAngleDeg = gradAngle,
             strokeColorArgb = stroke,
             strokeWidthPt = strokeW,
-            paragraphs = paragraphs,
-            isTextBox = fill == null && stroke == null,
+            flipH = flipH,
+            flipV = flipV,
+            customGeometry = custGeom,
+            paragraphs = finalParagraphs,
+            isTextBox = fill == null && stroke == null && custGeom == null,
             verticalAnchor = vAnchor,
-            autoFitFont = spAutofit || normAutofit != null,
+            autoFitFont = normAutofit != null || (phDef?.shrinkOnOverflow == true && !spAutofit && !noAutofit),
+            expandShapeToFitText = expandShape,
+            noTextWrap = noTextWrap,
             fontScalePct = fontScale,
             insetLeftPt = lIns,
             insetTopPt = tIns,
             insetRightPt = rIns,
             insetBottomPt = bIns
         )
+    }
+
+    private fun resolveRunFillColor(
+        rPr: Element,
+        theme: ThemePalette,
+        clrMap: Map<String, String>
+    ): Int? {
+        XmlDomUtils.firstChildByLocalName(rPr, "solidFill")?.let {
+            resolveColor(it, theme, clrMap)?.let { c -> return c }
+        }
+        XmlDomUtils.firstChildByLocalName(rPr, "gradFill")?.let { gf ->
+            parseGradientFill(gf, theme, clrMap)?.let { return it.startArgb }
+        }
+        return null
+    }
+
+    private fun isDarkColor(argb: Int): Boolean {
+        val r = (argb shr 16) and 0xFF
+        val g = (argb shr 8) and 0xFF
+        val b = argb and 0xFF
+        return (r * 299 + g * 587 + b * 114) / 1000 < 128
+    }
+
+    private fun resolveImageSource(pkg: OoxmlPackage, target: String): ImageSource? {
+        if (!target.endsWith(".emf", ignoreCase = true)) {
+            return pkg.getImageSource(target)
+        }
+        val bytes = pkg.getBytes(target) ?: return null
+        val extracted = extractRasterFromEmf(bytes) ?: return pkg.getImageSource(target)
+        return ImageSource.Bytes(extracted, "emf_raster_${target}_${extracted.size}_${extracted.contentHashCode()}")
+    }
+
+    private fun extractRasterFromEmf(emfBytes: ByteArray): ByteArray? {
+        // 1. Scan EMF records for EMR_BITBLT (76), EMR_SETDIBITSTODEVICE (80), EMR_STRETCHDIBITS (81)
+        var pos = 0
+        while (pos + 8 <= emfBytes.size) {
+            val recType = readLeInt(emfBytes, pos)
+            val recSize = readLeInt(emfBytes, pos + 4)
+            if (recSize < 8 || pos + recSize > emfBytes.size) break
+            val dibOffsets = when (recType) {
+                81 -> intArrayOf(48, 52, 56, 60) // EMR_STRETCHDIBITS: offBmiSrc, cbBmiSrc, offBitsSrc, cbBitsSrc
+                80 -> intArrayOf(48, 52, 56, 60) // EMR_SETDIBITSTODEVICE
+                76 -> intArrayOf(60, 64, 68, 72) // EMR_BITBLT
+                else -> null
+            }
+            if (dibOffsets != null && pos + dibOffsets[3] + 4 <= pos + recSize) {
+                val offBmi = readLeInt(emfBytes, pos + dibOffsets[0])
+                val cbBmi = readLeInt(emfBytes, pos + dibOffsets[1])
+                val offBits = readLeInt(emfBytes, pos + dibOffsets[2])
+                val cbBits = readLeInt(emfBytes, pos + dibOffsets[3])
+                if (cbBmi >= 40 && cbBits > 0 &&
+                    offBmi > 0 && offBmi + cbBmi <= recSize &&
+                    offBits >= offBmi + cbBmi && offBits + cbBits <= recSize
+                ) {
+                    val fileSize = 14 + cbBmi + cbBits
+                    val bfOffBits = 14 + cbBmi
+                    val bmp = ByteArray(fileSize)
+                    bmp[0] = 'B'.code.toByte()
+                    bmp[1] = 'M'.code.toByte()
+                    writeLeInt(bmp, 2, fileSize)
+                    writeLeInt(bmp, 10, bfOffBits)
+                    System.arraycopy(emfBytes, pos + offBmi, bmp, 14, cbBmi)
+                    System.arraycopy(emfBytes, pos + offBits, bmp, bfOffBits, cbBits)
+                    return bmp
+                }
+            }
+            pos += recSize
+        }
+
+        // 2. Scan for embedded PNG or JPEG streams inside GDI+ / EMF comments
+        for (i in 0 until (emfBytes.size - 8)) {
+            if (emfBytes[i] == 0x89.toByte() && emfBytes[i + 1] == 0x50.toByte() &&
+                emfBytes[i + 2] == 0x4E.toByte() && emfBytes[i + 3] == 0x47.toByte()
+            ) {
+                for (j in (i + 8) until (emfBytes.size - 4)) {
+                    if (emfBytes[j] == 0x49.toByte() && emfBytes[j + 1] == 0x45.toByte() &&
+                        emfBytes[j + 2] == 0x4E.toByte() && emfBytes[j + 3] == 0x44.toByte()
+                    ) {
+                        val end = (j + 8).coerceAtMost(emfBytes.size)
+                        return emfBytes.copyOfRange(i, end)
+                    }
+                }
+            }
+            if (emfBytes[i] == 0xFF.toByte() && emfBytes[i + 1] == 0xD8.toByte() && emfBytes[i + 2] == 0xFF.toByte()) {
+                val end = findJpegEnd(emfBytes, i)
+                if (end > i + 16) {
+                    return emfBytes.copyOfRange(i, end)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun findJpegEnd(bytes: ByteArray, start: Int): Int {
+        var p = start + 2
+        while (p + 4 <= bytes.size) {
+            if (bytes[p] != 0xFF.toByte()) break
+            while (p < bytes.size && bytes[p] == 0xFF.toByte()) p++
+            if (p >= bytes.size) break
+            val marker = bytes[p].toInt() and 0xFF
+            p++
+            if (marker == 0xD9) return p
+            if (marker == 0x00 || marker == 0x01 || marker in 0xD0..0xD7) continue
+            if (p + 2 > bytes.size) break
+            val segLen = ((bytes[p].toInt() and 0xFF) shl 8) or (bytes[p + 1].toInt() and 0xFF)
+            if (segLen < 2 || p + segLen > bytes.size) break
+            p += segLen
+            if (marker == 0xDA) {
+                // Scan entropy-coded data until real EOI (skipping stuffed 0xFF 0x00 and RSTn)
+                while (p + 1 < bytes.size) {
+                    if (bytes[p] == 0xFF.toByte()) {
+                        val next = bytes[p + 1].toInt() and 0xFF
+                        if (next == 0xD9) return p + 2
+                        if (next == 0x00 || next in 0xD0..0xD7 || next == 0xFF) {
+                            p += 2
+                            continue
+                        }
+                    }
+                    p++
+                }
+                break
+            }
+        }
+        return -1
+    }
+
+    private fun readLeInt(b: ByteArray, off: Int): Int =
+        (b[off].toInt() and 0xFF) or
+            ((b[off + 1].toInt() and 0xFF) shl 8) or
+            ((b[off + 2].toInt() and 0xFF) shl 16) or
+            ((b[off + 3].toInt() and 0xFF) shl 24)
+
+    private fun writeLeInt(b: ByteArray, off: Int, v: Int) {
+        b[off] = (v and 0xFF).toByte()
+        b[off + 1] = ((v ushr 8) and 0xFF).toByte()
+        b[off + 2] = ((v ushr 16) and 0xFF).toByte()
+        b[off + 3] = ((v ushr 24) and 0xFF).toByte()
     }
 
     private fun parsePicture(
@@ -689,24 +1738,57 @@ object PptxCodec {
         offsetXPt: Double,
         offsetYPt: Double,
         scaleX: Double,
-        scaleY: Double
+        scaleY: Double,
+        masterTpl: LayerTemplate? = null,
+        layoutTpl: LayerTemplate? = null
     ): SlideElement.ImageElement? {
-        val blip = XmlDomUtils.findAllByLocalName(pic, "blip").firstOrNull() ?: return null
-        val rId = XmlDomUtils.attr(blip, "embed") ?: return null
-        val target = rels[rId] ?: return null
-        val imgSrc = pkg.getImageSource(target) ?: return null
-        val spPr = XmlDomUtils.firstChildByLocalName(pic, "spPr") ?: return null
-        val xfrm = XmlDomUtils.firstChildByLocalName(spPr, "xfrm")
+        val blipFill = XmlDomUtils.firstChildByLocalName(pic, "blipFill") ?: return null
+        val info = parseBlipFillImage(blipFill, pkg, rels) ?: return null
+        val nvPr = XmlDomUtils.firstChildByLocalName(pic, "nvPicPr")
+            ?.let { XmlDomUtils.firstChildByLocalName(it, "nvPr") }
+        val ph = nvPr?.let { XmlDomUtils.firstChildByLocalName(it, "ph") }
+        val phType = ph?.let { XmlDomUtils.attr(it, "type") }
+        val phIdx = ph?.let { XmlDomUtils.attr(it, "idx") }
+        val phDef = if (ph != null) resolvePlaceholderDefaults(phType, phIdx, masterTpl, layoutTpl) else null
+
+        val spPr = XmlDomUtils.firstChildByLocalName(pic, "spPr") ?: if (ph == null) return null else null
+        val xfrm = spPr?.let { XmlDomUtils.firstChildByLocalName(it, "xfrm") }
         val off = xfrm?.let { XmlDomUtils.firstChildByLocalName(it, "off") }
         val ext = xfrm?.let { XmlDomUtils.firstChildByLocalName(it, "ext") }
+        val rawX = off?.let { XmlDomUtils.attr(it, "x")?.toLongOrNull() }?.let { UnitConv.emuToPt(it) } ?: phDef?.xPt ?: 48.0
+        val rawY = off?.let { XmlDomUtils.attr(it, "y")?.toLongOrNull() }?.let { UnitConv.emuToPt(it) } ?: phDef?.yPt ?: 48.0
+        val rawW = ext?.let { XmlDomUtils.attr(it, "cx")?.toLongOrNull() }?.let { UnitConv.emuToPt(it) } ?: phDef?.wPt ?: 240.0
+        val rawH = ext?.let { XmlDomUtils.attr(it, "cy")?.toLongOrNull() }?.let { UnitConv.emuToPt(it) } ?: phDef?.hPt ?: 160.0
+
+        val rot = (xfrm?.let { XmlDomUtils.attr(it, "rot")?.toFloatOrNull() } ?: 0f) / 60000f
+        val flipH = xfrm?.let { XmlDomUtils.attr(it, "flipH") == "1" } ?: false
+        val flipV = xfrm?.let { XmlDomUtils.attr(it, "flipV") == "1" } ?: false
+        val custGeom = spPr?.let { parseCustomGeometry(it, rawW, rawH) }
+        val prst = spPr?.let { XmlDomUtils.firstChildByLocalName(it, "prstGeom") }?.let { XmlDomUtils.attr(it, "prst") } ?: "rect"
+        val shapeKind = ShapeKind.entries.firstOrNull { it.prstGeom == prst }
+
         return SlideElement.ImageElement(
-            xPt = offsetXPt + UnitConv.emuToPt(off?.let { XmlDomUtils.attr(it, "x")?.toLongOrNull() } ?: 72L) * scaleX,
-            yPt = offsetYPt + UnitConv.emuToPt(off?.let { XmlDomUtils.attr(it, "y")?.toLongOrNull() } ?: 72L) * scaleY,
-            widthPt = UnitConv.emuToPt(ext?.let { XmlDomUtils.attr(it, "cx")?.toLongOrNull() } ?: UnitConv.ptToEmu(240.0)) * scaleX,
-            heightPt = UnitConv.emuToPt(ext?.let { XmlDomUtils.attr(it, "cy")?.toLongOrNull() } ?: UnitConv.ptToEmu(160.0)) * scaleY,
-            mimeType = if (target.endsWith("jpg", true) || target.endsWith("jpeg", true)) "image/jpeg" else "image/png",
-            mediaPath = target,
-            imageSource = imgSrc
+            xPt = offsetXPt + rawX * scaleX,
+            yPt = offsetYPt + rawY * scaleY,
+            widthPt = rawW * scaleX,
+            heightPt = rawH * scaleY,
+            rotationDeg = rot,
+            mimeType = if (info.target.endsWith("jpg", true) || info.target.endsWith("jpeg", true)) "image/jpeg" else "image/png",
+            mediaPath = info.target,
+            imageSource = info.imageSource,
+            alphaPct = info.alphaPct,
+            cropLeftPct = info.cropL,
+            cropTopPct = info.cropT,
+            cropRightPct = info.cropR,
+            cropBottomPct = info.cropB,
+            flipH = flipH,
+            flipV = flipV,
+            fillLeftPct = info.fillL,
+            fillTopPct = info.fillT,
+            fillRightPct = info.fillR,
+            fillBottomPct = info.fillB,
+            clipShapeKind = if (custGeom == null && shapeKind != null && shapeKind != ShapeKind.RECTANGLE) shapeKind else null,
+            clipCustomGeometry = custGeom
         )
     }
 
@@ -729,18 +1811,72 @@ object PptxCodec {
             }
         } ?: emptyList()
 
+        val rowHeightsPt = mutableListOf<Double>()
         val cellFills = mutableListOf<List<Int?>>()
+        val cellGridSpans = mutableListOf<List<Int>>()
+        val cellRowSpans = mutableListOf<List<Int>>()
+        val cellVMergeCont = mutableListOf<List<Boolean>>()
+        val cellTextColors = mutableListOf<List<Int?>>()
+        val cellTextBold = mutableListOf<List<Boolean>>()
+        val cellAlignments = mutableListOf<List<TextAlignMode>>()
+        val cellFontSizesPt = mutableListOf<List<Float?>>()
+
         val rows = XmlDomUtils.childElementsByLocalName(tbl, "tr").map { tr ->
+            val rowH = UnitConv.emuToPt(XmlDomUtils.attr(tr, "h")?.toLongOrNull() ?: UnitConv.ptToEmu(24.0)) * scaleY
+            rowHeightsPt.add(rowH.coerceAtLeast(10.0))
             val rowFills = mutableListOf<Int?>()
+            val rowGridSpans = mutableListOf<Int>()
+            val rowRowSpans = mutableListOf<Int>()
+            val rowVMerge = mutableListOf<Boolean>()
+            val rowColors = mutableListOf<Int?>()
+            val rowBold = mutableListOf<Boolean>()
+            val rowAlign = mutableListOf<TextAlignMode>()
+            val rowFontSizes = mutableListOf<Float?>()
+
             val rowTexts = XmlDomUtils.childElementsByLocalName(tr, "tc").map { tc ->
                 val tcPr = XmlDomUtils.firstChildByLocalName(tc, "tcPr")
                 val fill = tcPr?.let { XmlDomUtils.firstChildByLocalName(it, "solidFill") }?.let { resolveColor(it, theme, clrMap) }
+                    ?: tcPr?.let { XmlDomUtils.firstChildByLocalName(it, "gradFill") }
+                        ?.let { parseGradientFill(it, theme, clrMap)?.startArgb }
                 rowFills.add(fill)
+
+                val gSpan = XmlDomUtils.attr(tc, "gridSpan")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                val rSpan = XmlDomUtils.attr(tc, "rowSpan")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                val vMerge = XmlDomUtils.attr(tc, "vMerge") == "1" || XmlDomUtils.attr(tc, "hMerge") == "1"
+                rowGridSpans.add(gSpan)
+                rowRowSpans.add(rSpan)
+                rowVMerge.add(vMerge)
+
+                val firstP = XmlDomUtils.findAllByLocalName(tc, "p").firstOrNull()
+                val firstPPr = firstP?.let { XmlDomUtils.firstChildByLocalName(it, "pPr") }
+                val algn = when (firstPPr?.let { XmlDomUtils.attr(it, "algn") }) {
+                    "ctr" -> TextAlignMode.CENTER
+                    "r" -> TextAlignMode.RIGHT
+                    "just" -> TextAlignMode.JUSTIFY
+                    else -> TextAlignMode.LEFT
+                }
+                rowAlign.add(algn)
+
+                val firstRPr = firstP?.let { XmlDomUtils.findAllByLocalName(it, "rPr").firstOrNull() }
+                val tColor = firstRPr?.let { resolveRunFillColor(it, theme, clrMap) }
+                val tBold = firstRPr?.let { XmlDomUtils.attr(it, "b") == "1" } ?: false
+                val tSize = firstRPr?.let { XmlDomUtils.attr(it, "sz")?.toFloatOrNull() }?.div(100f)
+                rowColors.add(tColor)
+                rowBold.add(tBold)
+                rowFontSizes.add(tSize)
+
                 XmlDomUtils.findAllByLocalName(tc, "p").joinToString("\n") { pEl ->
                     XmlDomUtils.findAllByLocalName(pEl, "t").joinToString("") { it.textContent.orEmpty() }
                 }
             }
             cellFills.add(rowFills)
+            cellGridSpans.add(rowGridSpans)
+            cellRowSpans.add(rowRowSpans)
+            cellVMergeCont.add(rowVMerge)
+            cellTextColors.add(rowColors)
+            cellTextBold.add(rowBold)
+            cellAlignments.add(rowAlign)
+            cellFontSizesPt.add(rowFontSizes)
             rowTexts
         }
         return SlideElement.TableElement(
@@ -750,14 +1886,23 @@ object PptxCodec {
             heightPt = UnitConv.emuToPt(ext?.let { XmlDomUtils.attr(it, "cy")?.toLongOrNull() } ?: UnitConv.ptToEmu(180.0)) * scaleY,
             rows = rows,
             colWidthsPt = colWidths,
-            cellFills = cellFills
+            rowHeightsPt = rowHeightsPt,
+            cellFills = cellFills,
+            cellGridSpans = cellGridSpans,
+            cellRowSpans = cellRowSpans,
+            cellVMergeContinue = cellVMergeCont,
+            cellTextColors = cellTextColors,
+            cellTextBold = cellTextBold,
+            cellAlignments = cellAlignments,
+            cellFontSizesPt = cellFontSizesPt
         )
     }
 
     private fun resolveColor(
         fillEl: Element,
         theme: ThemePalette,
-        clrMap: Map<String, String> = emptyMap()
+        clrMap: Map<String, String> = emptyMap(),
+        phClrArgb: Int? = null
     ): Int? {
         val srgbEl = XmlDomUtils.firstChildByLocalName(fillEl, "srgbClr")
         if (srgbEl != null) {
@@ -765,8 +1910,18 @@ object PptxCodec {
             val base = (0xFF000000L or (hex.toLongOrNull(16) ?: return null)).toInt()
             return applyColorTransforms(base, srgbEl)
         }
+        val sysEl = XmlDomUtils.firstChildByLocalName(fillEl, "sysClr")
+        if (sysEl != null) {
+            val hex = XmlDomUtils.attr(sysEl, "lastClr") ?: XmlDomUtils.attr(sysEl, "val") ?: return null
+            val parsed = hex.toLongOrNull(16) ?: return null
+            val base = (0xFF000000L or parsed).toInt()
+            return applyColorTransforms(base, sysEl)
+        }
         val schemeEl = XmlDomUtils.firstChildByLocalName(fillEl, "schemeClr") ?: return null
         val rawScheme = XmlDomUtils.attr(schemeEl, "val") ?: return null
+        if (rawScheme == "phClr") {
+            return phClrArgb?.let { applyColorTransforms(it, schemeEl) }
+        }
         val mapped = clrMap[rawScheme] ?: rawScheme
         val base = when (mapped) {
             "dk1", "tx1" -> theme.dk1
@@ -788,6 +1943,17 @@ object PptxCodec {
         var r = ((argb shr 16) and 0xFF) / 255.0
         var g = ((argb shr 8) and 0xFF) / 255.0
         var b = (argb and 0xFF) / 255.0
+        var alpha = ((argb ushr 24) and 0xFF) / 255.0
+
+        XmlDomUtils.firstChildByLocalName(clrNode, "alpha")?.let { a ->
+            alpha = (XmlDomUtils.attr(a, "val")?.toDoubleOrNull() ?: 100000.0) / 100000.0
+        }
+        XmlDomUtils.firstChildByLocalName(clrNode, "alphaMod")?.let { am ->
+            alpha *= (XmlDomUtils.attr(am, "val")?.toDoubleOrNull() ?: 100000.0) / 100000.0
+        }
+        XmlDomUtils.firstChildByLocalName(clrNode, "alphaOff")?.let { ao ->
+            alpha += (XmlDomUtils.attr(ao, "val")?.toDoubleOrNull() ?: 0.0) / 100000.0
+        }
 
         XmlDomUtils.firstChildByLocalName(clrNode, "tint")?.let { t ->
             val pct = (XmlDomUtils.attr(t, "val")?.toDoubleOrNull() ?: 100000.0) / 100000.0
@@ -799,24 +1965,70 @@ object PptxCodec {
             val pct = (XmlDomUtils.attr(s, "val")?.toDoubleOrNull() ?: 100000.0) / 100000.0
             r *= pct; g *= pct; b *= pct
         }
+
+        val satMod = XmlDomUtils.firstChildByLocalName(clrNode, "satMod")?.let {
+            (XmlDomUtils.attr(it, "val")?.toDoubleOrNull() ?: 100000.0) / 100000.0
+        }
         val lumMod = XmlDomUtils.firstChildByLocalName(clrNode, "lumMod")?.let {
             (XmlDomUtils.attr(it, "val")?.toDoubleOrNull() ?: 100000.0) / 100000.0
         }
         val lumOff = XmlDomUtils.firstChildByLocalName(clrNode, "lumOff")?.let {
             (XmlDomUtils.attr(it, "val")?.toDoubleOrNull() ?: 0.0) / 100000.0
         }
-        if (lumMod != null || lumOff != null) {
-            val m = lumMod ?: 1.0
-            val o = lumOff ?: 0.0
-            r = (r * m + o).coerceIn(0.0, 1.0)
-            g = (g * m + o).coerceIn(0.0, 1.0)
-            b = (b * m + o).coerceIn(0.0, 1.0)
+        if (satMod != null || lumMod != null || lumOff != null) {
+            val hsl = rgbToHsl(r, g, b)
+            var h = hsl[0]
+            var s = hsl[1]
+            var l = hsl[2]
+            if (satMod != null) s = (s * satMod).coerceIn(0.0, 1.0)
+            if (lumMod != null) l = l * lumMod
+            if (lumOff != null) l += lumOff
+            l = l.coerceIn(0.0, 1.0)
+            val rgbOut = hslToRgb(h, s, l)
+            r = rgbOut[0]; g = rgbOut[1]; b = rgbOut[2]
         }
 
+        val ai = (alpha.coerceIn(0.0, 1.0) * 255.0).roundToInt().coerceIn(0, 255)
         val ri = (r * 255.0).roundToInt().coerceIn(0, 255)
         val gi = (g * 255.0).roundToInt().coerceIn(0, 255)
         val bi = (b * 255.0).roundToInt().coerceIn(0, 255)
-        return (0xFF shl 24) or (ri shl 16) or (gi shl 8) or bi
+        return (ai shl 24) or (ri shl 16) or (gi shl 8) or bi
+    }
+
+    private fun rgbToHsl(r: Double, g: Double, b: Double): DoubleArray {
+        val max = maxOf(r, g, b)
+        val min = minOf(r, g, b)
+        var h = 0.0
+        val l = (max + min) / 2.0
+        val d = max - min
+        val s = if (d == 0.0) 0.0 else d / (1.0 - kotlin.math.abs(2.0 * l - 1.0))
+        if (d != 0.0) {
+            h = when (max) {
+                r -> ((g - b) / d) % 6.0
+                g -> (b - r) / d + 2.0
+                else -> (r - g) / d + 4.0
+            } / 6.0
+            if (h < 0.0) h += 1.0
+        }
+        return doubleArrayOf(h, s, l)
+    }
+
+    private fun hslToRgb(h: Double, s: Double, l: Double): DoubleArray {
+        if (s == 0.0) return doubleArrayOf(l, l, l)
+        val q = if (l < 0.5) l * (1.0 + s) else l + s - l * s
+        val p = 2.0 * l - q
+        fun hue2rgb(tIn: Double): Double {
+            var t = tIn
+            if (t < 0.0) t += 1.0
+            if (t > 1.0) t -= 1.0
+            return when {
+                t < 1.0 / 6.0 -> p + (q - p) * 6.0 * t
+                t < 1.0 / 2.0 -> q
+                t < 2.0 / 3.0 -> p + (q - p) * (2.0 / 3.0 - t) * 6.0
+                else -> p
+            }
+        }
+        return doubleArrayOf(hue2rgb(h + 1.0 / 3.0), hue2rgb(h), hue2rgb(h - 1.0 / 3.0))
     }
 
     private fun buildSlideXml(

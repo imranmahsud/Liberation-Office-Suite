@@ -41,6 +41,7 @@ fun PresenterScreen(
     val context = LocalContext.current
     val activity = context as Activity
     val autoRotate by AutoRotateController.autoRotateEnabled.collectAsState()
+    val nightCanvas by NightCanvasController.nightCanvasEnabled.collectAsState()
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val viewportState = rememberFixedPageViewportState(ViewportFitMode.FIT_PAGE)
 
@@ -165,6 +166,29 @@ fun PresenterScreen(
                             } else ViewportFitMode.FIT_PAGE
                             viewportState.resetToFit(next)
                         }
+                        ChromeToolChip(
+                            label = viewportState.doubleTapMode.chipLabel,
+                            selected = viewportState.doubleTapMode == DoubleTapZoomMode.PREVIOUS_ZOOM,
+                            accentColor = LiberationColors.PresenterAccent
+                        ) {
+                            viewportState.toggleDoubleTapMode()
+                        }
+                        if (viewportState.userZoomMultiplier > 1.05f) {
+                            ChromeToolChip(
+                                label = "Reset 100%",
+                                selected = false,
+                                accentColor = LiberationColors.PresenterAccent
+                            ) {
+                                viewportState.resetToFit(viewportState.fitMode)
+                            }
+                        }
+                        ChromeToolChip(
+                            label = if (nightCanvas) "Night: ON" else "Night",
+                            selected = nightCanvas,
+                            accentColor = LiberationColors.PresenterAccent
+                        ) {
+                            NightCanvasController.toggle()
+                        }
                         PageFormatBadge(
                             pageSetup = deck.slideSetup,
                             zoomPercent = (viewportState.userZoomMultiplier * 100).roundToInt(),
@@ -239,6 +263,7 @@ fun PresenterScreen(
                 state = viewportState,
                 showRuler = false,
                 disableFlick = isEditMode && viewModel.selectedElementId != null,
+                nightCanvasMode = nightCanvas,
                 onFlickPrevious = {
                     viewportState.resetToFit(viewportState.fitMode)
                     viewModel.previousSlide()

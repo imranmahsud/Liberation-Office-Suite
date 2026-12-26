@@ -5,6 +5,14 @@ import java.time.LocalDateTime
 import java.util.Locale
 import kotlin.math.*
 
+data class FormulaAuditIssue(
+    val sheetIndex: Int,
+    val sheetName: String,
+    val coord: CellCoord,
+    val errorCode: String,
+    val formula: String?
+)
+
 /**
  * Full Excel-compatible formula parser, dependency evaluator, and reference shifter.
  * Supports 75+ standard worksheet functions, cross-sheet references, ranges, and operators.
@@ -911,5 +919,26 @@ object FormulaEngine {
                 else -> throw FormulaEvalException("#NAME?")
             }
         }
+    }
+
+    fun auditWorkbookErrors(workbook: WorkbookModel): List<FormulaAuditIssue> {
+        val issues = mutableListOf<FormulaAuditIssue>()
+        for ((sIdx, sheet) in workbook.sheets.withIndex()) {
+            for ((coord, cell) in sheet.cells) {
+                val ev = cell.evaluated
+                if (ev is CellValue.ErrorVal) {
+                    issues.add(
+                        FormulaAuditIssue(
+                            sheetIndex = sIdx,
+                            sheetName = sheet.name,
+                            coord = coord,
+                            errorCode = ev.code,
+                            formula = cell.formula
+                        )
+                    )
+                }
+            }
+        }
+        return issues.sortedWith(compareBy<FormulaAuditIssue> { it.sheetIndex }.thenBy { it.coord })
     }
 }

@@ -45,6 +45,7 @@ fun TabulatorScreen(
     val context = LocalContext.current
     val activity = context as Activity
     val autoRotate by AutoRotateController.autoRotateEnabled.collectAsState()
+    val nightCanvas by NightCanvasController.nightCanvasEnabled.collectAsState()
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val viewportState = rememberFixedPageViewportState(ViewportFitMode.FIT_PAGE)
 
@@ -52,6 +53,7 @@ fun TabulatorScreen(
     val pageSetup = sheet.printSetup.pageSetup
     val activeStyle = sheet.cells[viewModel.selStart]?.style ?: CellStyleSpec()
     val pages = remember(sheet) { SheetPaginator.paginateSheet(sheet) }
+    val formulaErrors = remember(viewModel.workbook) { FormulaEngine.auditWorkbookErrors(viewModel.workbook) }
 
     var isEditMode by remember { mutableStateOf(false) }
     var isToolsExpanded by remember { mutableStateOf(false) }
@@ -68,6 +70,10 @@ fun TabulatorScreen(
     var showChartDialog by remember { mutableStateOf(false) }
     var showSizeDialog by remember { mutableStateOf(false) }
     var showCondDialog by remember { mutableStateOf(false) }
+    var showBandingDialog by remember { mutableStateOf(false) }
+    var showFilterDialog by remember { mutableStateOf(false) }
+    var showAuditDialog by remember { mutableStateOf(false) }
+    var showFreezeDialog by remember { mutableStateOf(false) }
     var rangeSelectMode by remember { mutableStateOf(false) }
     var activeRibbonTab by remember { mutableIntStateOf(0) }
 
@@ -134,6 +140,22 @@ fun TabulatorScreen(
                             viewportState.resetToFit(next)
                         }
                         ChromeToolChip(
+                            label = viewportState.doubleTapMode.chipLabel,
+                            selected = viewportState.doubleTapMode == DoubleTapZoomMode.PREVIOUS_ZOOM,
+                            accentColor = LiberationColors.TabulatorAccent
+                        ) {
+                            viewportState.toggleDoubleTapMode()
+                        }
+                        if (viewportState.userZoomMultiplier > 1.05f) {
+                            ChromeToolChip(
+                                label = "Reset 100%",
+                                selected = false,
+                                accentColor = LiberationColors.TabulatorAccent
+                            ) {
+                                viewportState.resetToFit(viewportState.fitMode)
+                            }
+                        }
+                        ChromeToolChip(
                             label = if (viewModel.viewMode == TabulatorViewMode.A4_PAGE_LAYOUT) "Page View" else "Full Grid",
                             selected = viewModel.viewMode == TabulatorViewMode.CONTINUOUS_GRID,
                             accentColor = LiberationColors.TabulatorAccent
@@ -141,6 +163,13 @@ fun TabulatorScreen(
                             viewModel.viewMode = if (viewModel.viewMode == TabulatorViewMode.A4_PAGE_LAYOUT) {
                                 TabulatorViewMode.CONTINUOUS_GRID
                             } else TabulatorViewMode.A4_PAGE_LAYOUT
+                        }
+                        ChromeToolChip(
+                            label = if (nightCanvas) "Night: ON" else "Night",
+                            selected = nightCanvas,
+                            accentColor = LiberationColors.TabulatorAccent
+                        ) {
+                            NightCanvasController.toggle()
                         }
                         PageFormatBadge(
                             pageSetup = pageSetup,
@@ -185,6 +214,10 @@ fun TabulatorScreen(
                                 DropdownMenuItem(text = { Text("Find & Replace") }, onClick = {
                                     showFileMenu = false; showFindDialog = true
                                 })
+                                DropdownMenuItem(
+                                    text = { Text(if (formulaErrors.isEmpty()) "Formula Error Audit (0)" else "Formula Error Audit (${formulaErrors.size})") },
+                                    onClick = { showFileMenu = false; showAuditDialog = true }
+                                )
                             }
                         }
                     }
@@ -253,6 +286,23 @@ fun TabulatorScreen(
                     )
                 }
             }
+            if (viewModel.formulaBarText.startsWith("=")) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF0F172A))
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    for (fn in listOf("SUM(", "AVERAGE(", "IF(", "COUNT(", "VLOOKUP(", "MAX(", "MIN(")) {
+                        RibbonChip(fn, false) {
+                            viewModel.formulaBarText += fn
+                        }
+                    }
+                }
+            }
         }
 
         // Main document viewport: takes 100% of remaining screen space
@@ -274,6 +324,7 @@ fun TabulatorScreen(
                 pageSetup = pageSetup,
                 state = viewportState,
                 showRuler = isEditMode && viewModel.viewMode == TabulatorViewMode.A4_PAGE_LAYOUT && !isChromeHidden,
+                nightCanvasMode = nightCanvas,
                 onFlickPrevious = {
                     if (currentPageIndex > 0) {
                         viewportState.resetToFit(viewportState.fitMode)
@@ -427,7 +478,16 @@ fun TabulatorScreen(
                         RibbonChip("AutoFill ↓", false) { viewModel.autoFillDown() }
                         RibbonChip("Sort A-Z", false) { viewModel.sortSelection(true) }
                         RibbonChip("Sort Z-A", false) { viewModel.sortSelection(false) }
-                        RibbonChip("Freeze", sheet.frozenRows > 0 || sheet.frozenCols > 0) { viewModel.toggleFreezeAtSelection() }
+                        RibbonChip("Freeze", sheet.frozenRows > 0 || sheet.frozenCols > 0) { showFreezeDialog = true }
+                        RibbonChip("Banding", false) { showBandingDialog = true }
+                        RibbonChip(
+                            label = if (viewModel.activeFilterSummary != null) "Filter: ON" else "Filter",
+                            selected = viewModel.activeFilterSummary != null
+                        ) { showFilterDialog = true }
+                        RibbonChip(
+                            label = if (formulaErrors.isEmpty()) "Audit ✓" else "Audit (${formulaErrors.size})",
+                            selected = formulaErrors.isNotEmpty()
+                        ) { showAuditDialog = true }
                         RibbonChip("Cond Format", false) { showCondDialog = true }
                         RibbonChip("Insert Chart", false) { showChartDialog = true }
                     }
@@ -625,6 +685,214 @@ fun TabulatorScreen(
                 }) { Text("Add Rule") }
             },
             dismissButton = { OutlinedButton(onClick = { showCondDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showFreezeDialog) {
+        AlertDialog(
+            onDismissRequest = { showFreezeDialog = false },
+            title = { Text("Freeze Panes") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (sheet.frozenRows > 0 || sheet.frozenCols > 0)
+                            "Active: ${sheet.frozenRows} frozen row(s), ${sheet.frozenCols} frozen col(s)"
+                        else "No frozen panes on this sheet.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Button(
+                        onClick = { viewModel.freezeTopRow(); showFreezeDialog = false },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Freeze Top Row (Row 1)") }
+                    Button(
+                        onClick = { viewModel.freezeFirstColumn(); showFreezeDialog = false },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Freeze First Column (Col A)") }
+                    Button(
+                        onClick = { viewModel.toggleFreezeAtSelection(); showFreezeDialog = false },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Freeze at Selection (${viewModel.selStart.toA1()})") }
+                    if (sheet.frozenRows > 0 || sheet.frozenCols > 0) {
+                        OutlinedButton(
+                            onClick = { viewModel.unfreezePanes(); showFreezeDialog = false },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Unfreeze All") }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showFreezeDialog = false }) { Text("Close") } }
+        )
+    }
+
+    if (showBandingDialog) {
+        AlertDialog(
+            onDismissRequest = { showBandingDialog = false },
+            title = { Text("Alternating Row Colors") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Applies header styling + alternating row fills to selection (or used table).", style = MaterialTheme.typography.bodySmall)
+                    Button(
+                        onClick = {
+                            viewModel.applyAlternatingRowBanding(
+                                headerFillArgb = 0xFF1E3A8A.toInt(),
+                                headerTextArgb = 0xFFFFFFFF.toInt(),
+                                evenFillArgb = 0xFFEFF6FF.toInt(),
+                                oddFillArgb = 0xFFFFFFFF.toInt()
+                            )
+                            showBandingDialog = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Slate Blue") }
+                    Button(
+                        onClick = {
+                            viewModel.applyAlternatingRowBanding(
+                                headerFillArgb = 0xFF14532D.toInt(),
+                                headerTextArgb = 0xFFFFFFFF.toInt(),
+                                evenFillArgb = 0xFFF0FDF4.toInt(),
+                                oddFillArgb = 0xFFFFFFFF.toInt()
+                            )
+                            showBandingDialog = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Emerald Green") }
+                    Button(
+                        onClick = {
+                            viewModel.applyAlternatingRowBanding(
+                                headerFillArgb = 0xFF78350F.toInt(),
+                                headerTextArgb = 0xFFFFFFFF.toInt(),
+                                evenFillArgb = 0xFFFFFBEB.toInt(),
+                                oddFillArgb = 0xFFFFFFFF.toInt()
+                            )
+                            showBandingDialog = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Warm Amber") }
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.applyAlternatingRowBanding(0, 0, 0, 0, clearOnly = true)
+                            showBandingDialog = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Clear Banding") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showBandingDialog = false }) { Text("Close") } }
+        )
+    }
+
+    if (showFilterDialog) {
+        val targetCol = viewModel.selStart.col
+        val colLetter = CellCoord.colIndexToLetters(targetCol)
+        var query by remember { mutableStateOf("") }
+        var nonEmptyOnly by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { showFilterDialog = false },
+            title = { Text("Quick Column Filter (Col $colLetter)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    viewModel.activeFilterSummary?.let {
+                        Text("Active filter: $it", color = LiberationColors.TabulatorAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        label = { Text("Show rows where Col $colLetter contains") },
+                        singleLine = true
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = nonEmptyOnly, onCheckedChange = { nonEmptyOnly = it })
+                        Text("Hide blank rows in Col $colLetter")
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.applyColumnFilter(
+                        col = targetCol,
+                        headerRow = viewModel.selStart.row,
+                        query = query,
+                        nonEmptyOnly = nonEmptyOnly
+                    )
+                    currentPageIndex = 0
+                    showFilterDialog = false
+                }) { Text("Apply Filter") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (viewModel.activeFilterSummary != null || sheet.hiddenRows.isNotEmpty()) {
+                        OutlinedButton(onClick = {
+                            viewModel.clearRowFilters()
+                            currentPageIndex = 0
+                            showFilterDialog = false
+                        }) { Text("Clear") }
+                    }
+                    TextButton(onClick = { showFilterDialog = false }) { Text("Cancel") }
+                }
+            }
+        )
+    }
+
+    if (showAuditDialog) {
+        AlertDialog(
+            onDismissRequest = { showAuditDialog = false },
+            title = { Text("Formula Error Audit (${formulaErrors.size})") },
+            text = {
+                if (formulaErrors.isEmpty()) {
+                    Text("No formula errors detected across ${viewModel.workbook.sheets.size} sheet(s).")
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.heightIn(max = 280.dp)
+                    ) {
+                        itemsIndexed(formulaErrors) { _, issue ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFF1E293B))
+                                    .clickable {
+                                        viewModel.selectSheet(issue.sheetIndex)
+                                        viewModel.selectCell(issue.coord)
+                                        val targetPages = SheetPaginator.paginateSheet(viewModel.workbook.activeSheet)
+                                        val pIdx = targetPages.indexOfFirst {
+                                            issue.coord.row in it.rowStart..it.rowEnd &&
+                                                issue.coord.col in it.colStart..it.colEnd
+                                        }
+                                        if (pIdx >= 0) currentPageIndex = pIdx
+                                        isEditMode = true
+                                        isRibbonExpanded = true
+                                        showAuditDialog = false
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${issue.sheetName} • ${issue.coord.toA1()}",
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    if (!issue.formula.isNullOrBlank()) {
+                                        Text(
+                                            text = "=${issue.formula}",
+                                            color = Color(0xFF94A3B8),
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = issue.errorCode,
+                                    color = Color(0xFFF87171),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { Button(onClick = { showAuditDialog = false }) { Text("Close") } }
         )
     }
 }

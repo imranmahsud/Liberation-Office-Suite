@@ -68,7 +68,7 @@ object ViewportScaleMath {
                 minOf(sx, sy).coerceIn(0.25f, 8f)
             }
             ViewportFitMode.TWO_PAGE_SPREAD -> {
-                val twoW = (pageWidthPt * 2.0 + 24.0).toFloat()
+                val twoW = (pageWidthPt * 2.0 + 22.0).toFloat()
                 val sx = availW / twoW
                 val sy = availH / pageHeightPt.toFloat()
                 minOf(sx, sy).coerceIn(0.25f, 8f)
@@ -137,6 +137,11 @@ object ViewportScaleMath {
     }
 }
 
+enum class DoubleTapZoomMode(val chipLabel: String) {
+    PREVIOUS_ZOOM("2-Tap: Prev"),
+    DEFAULT_ZOOM("2-Tap: Default")
+}
+
 @Stable
 class FixedPageViewportState(
     initialFitMode: ViewportFitMode = ViewportFitMode.FIT_PAGE
@@ -145,11 +150,60 @@ class FixedPageViewportState(
     var userZoomMultiplier by mutableFloatStateOf(1f)
     var panOffsetPx by mutableStateOf(Offset.Zero)
     var viewportSizePx by mutableStateOf(IntSize.Zero)
+    var doubleTapMode by mutableStateOf(DoubleTapZoomMode.PREVIOUS_ZOOM)
+    var previousZoomMultiplier by mutableFloatStateOf(2.5f)
+    var previousPanOffsetPx by mutableStateOf(Offset.Zero)
+    var isGestureActive by mutableStateOf(false)
 
     fun resetToFit(mode: ViewportFitMode = fitMode) {
+        if (userZoomMultiplier > 1.12f) {
+            previousZoomMultiplier = userZoomMultiplier.coerceIn(1.15f, 5.0f)
+            previousPanOffsetPx = panOffsetPx
+        }
         fitMode = mode
         userZoomMultiplier = 1f
         panOffsetPx = Offset.Zero
+    }
+
+    fun toggleDoubleTapMode() {
+        doubleTapMode = if (doubleTapMode == DoubleTapZoomMode.PREVIOUS_ZOOM) {
+            DoubleTapZoomMode.DEFAULT_ZOOM
+        } else {
+            DoubleTapZoomMode.PREVIOUS_ZOOM
+        }
+    }
+
+    fun handleDoubleTap(
+        tapPx: Offset,
+        baseScalePxPerPt: Float,
+        pageWidthPt: Double,
+        pageHeightPt: Double,
+        twoPageSpread: Boolean = false
+    ) {
+        if (userZoomMultiplier > 1.05f) {
+            previousZoomMultiplier = userZoomMultiplier.coerceIn(1.15f, 5.0f)
+            previousPanOffsetPx = panOffsetPx
+            userZoomMultiplier = 1f
+            panOffsetPx = Offset.Zero
+        } else {
+            val targetZoom = when (doubleTapMode) {
+                DoubleTapZoomMode.PREVIOUS_ZOOM -> previousZoomMultiplier.coerceIn(1.15f, 5.0f)
+                DoubleTapZoomMode.DEFAULT_ZOOM -> 2.5f
+            }
+            val newPan = ViewportScaleMath.computeZoomToPointPan(
+                tapPx = tapPx,
+                currentPanPx = panOffsetPx,
+                viewportSizePx = viewportSizePx,
+                baseScalePxPerPt = baseScalePxPerPt,
+                currentZoom = userZoomMultiplier,
+                targetZoom = targetZoom,
+                pageWidthPt = pageWidthPt,
+                pageHeightPt = pageHeightPt,
+                twoPageSpread = twoPageSpread
+            )
+            userZoomMultiplier = targetZoom
+            panOffsetPx = newPan
+        }
     }
 
     fun zoomBy(factor: Float) {
@@ -168,8 +222,8 @@ fun rememberFixedPageViewportState(
 
 /**
  * Stationary fixed-page viewport:
- * - Single-finger sliding NEVER moves the page off-center; horizontal flicks turn slides/pages.
- * - Double-tap zooms to the exact tapped spot (2.5x) or resets to 1.0x.
+ * - Single-finger sliding pans in 2D when zoomed in; when at 1.0x fit, horizontal flicks turn slides/pages.
+ * - Double-tap toggles between Default Zoom (1.0x) and Previous Zoom (or 2.5x preset).
  * - Two-finger pinch zooms (1.0x-5.0x) anchored at the pinch centroid, clamped to page bounds.
  */
 @Composable
@@ -181,6 +235,8 @@ fun FixedPageViewportContainer(
     showRuler: Boolean = false,
     twoPageSpread: Boolean = false,
     disableFlick: Boolean = false,
+    nightCanvasMode: Boolean = false,
+    paddingDp: androidx.compose.ui.unit.Dp = 8.dp,
     onFlickPrevious: (() -> Unit)? = null,
     onFlickNext: (() -> Unit)? = null,
     content: @Composable BoxScope.(pxPerPt: Float, panOffset: Offset, viewportSize: IntSize) -> Unit
@@ -188,13 +244,15 @@ fun FixedPageViewportContainer(
     val density = LocalDensity.current
     val densityDpi = density.density * 160f
     val flickThresholdPx = with(density) { 42.dp.toPx() }
+    val paddingPx = with(density) { paddingDp.toPx() }
 
     val targetBaseScale = remember(
         pageSetup.widthPt,
         pageSetup.heightPt,
         state.viewportSizePx,
         state.fitMode,
-        densityDpi
+        densityDpi,
+        paddingPx
     ) {
         ViewportScaleMath.computeFitScalePxPerPt(
             pageWidthPt = pageSetup.widthPt,
@@ -203,9 +261,14 @@ fun FixedPageViewportContainer(
             viewportHeightPx = state.viewportSizePx.height.toFloat(),
             fitMode = state.fitMode,
             densityDpi = densityDpi,
-            paddingPx = with(density) { 8.dp.toPx() }
+            paddingPx = paddingPx
         )
     }
+
+    val activeSpecFloat = remember { spring<Float>(stiffness = 10_000f, dampingRatio = Spring.DampingRatioNoBouncy) }
+    val smoothSpecFloat = remember { spring<Float>(stiffness = Spring.StiffnessMedium, dampingRatio = Spring.DampingRatioNoBouncy) }
+    val activeSpecOffset = remember { spring<Offset>(stiffness = 10_000f, dampingRatio = Spring.DampingRatioNoBouncy) }
+    val smoothSpecOffset = remember { spring<Offset>(stiffness = Spring.StiffnessMedium, dampingRatio = Spring.DampingRatioNoBouncy) }
 
     val animatedBaseScale by animateFloatAsState(
         targetValue = targetBaseScale,
@@ -214,12 +277,12 @@ fun FixedPageViewportContainer(
     )
     val animatedZoom by animateFloatAsState(
         targetValue = state.userZoomMultiplier,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        animationSpec = if (state.isGestureActive) activeSpecFloat else smoothSpecFloat,
         label = "userZoomAnim"
     )
     val animatedPan by animateOffsetAsState(
         targetValue = state.panOffsetPx,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        animationSpec = if (state.isGestureActive) activeSpecOffset else smoothSpecOffset,
         label = "panAnim"
     )
 
@@ -227,7 +290,7 @@ fun FixedPageViewportContainer(
 
     // Keep page centered when rotating or returning to 1.0x zoom
     LaunchedEffect(state.viewportSizePx.width, state.viewportSizePx.height, targetBaseScale) {
-        if (state.userZoomMultiplier <= 1.02f) {
+        if (state.userZoomMultiplier <= 1.02f && state.fitMode != ViewportFitMode.ACTUAL_100) {
             state.panOffsetPx = Offset.Zero
         } else {
             state.panOffsetPx = ViewportScaleMath.clampPanToPageBounds(
@@ -246,33 +309,21 @@ fun FixedPageViewportContainer(
             .fillMaxSize()
             .background(backgroundColor)
             .onSizeChanged { state.viewportSizePx = it }
-            // Double-tap to zoom to a specific place on the page (or reset to 1.0x)
+            // Double-tap to toggle between Default Zoom (1.0x) and Previous Zoom (or 2.5x preset)
             .pointerInput(pageSetup.widthPt, pageSetup.heightPt, targetBaseScale, twoPageSpread) {
                 detectTapGestures(
                     onDoubleTap = { tap ->
-                        if (state.userZoomMultiplier > 1.05f) {
-                            state.userZoomMultiplier = 1f
-                            state.panOffsetPx = Offset.Zero
-                        } else {
-                            val targetZoom = 2.5f
-                            val newPan = ViewportScaleMath.computeZoomToPointPan(
-                                tapPx = tap,
-                                currentPanPx = state.panOffsetPx,
-                                viewportSizePx = state.viewportSizePx,
-                                baseScalePxPerPt = targetBaseScale,
-                                currentZoom = state.userZoomMultiplier,
-                                targetZoom = targetZoom,
-                                pageWidthPt = pageSetup.widthPt,
-                                pageHeightPt = pageSetup.heightPt,
-                                twoPageSpread = twoPageSpread
-                            )
-                            state.userZoomMultiplier = targetZoom
-                            state.panOffsetPx = newPan
-                        }
+                        state.handleDoubleTap(
+                            tapPx = tap,
+                            baseScalePxPerPt = targetBaseScale,
+                            pageWidthPt = pageSetup.widthPt,
+                            pageHeightPt = pageSetup.heightPt,
+                            twoPageSpread = twoPageSpread
+                        )
                     }
                 )
             }
-            // Custom multi-touch pinch-zoom + single-finger flick pager (single-finger never pans horizontally!)
+            // Custom multi-touch pinch-zoom + 2D single-finger zoomed pan + unzoomed horizontal flick pager
             .pointerInput(
                 pageSetup.widthPt,
                 pageSetup.heightPt,
@@ -287,84 +338,137 @@ fun FixedPageViewportContainer(
                     val startPos = down.position
                     var lastSinglePos = startPos
                     var prevSinglePos = startPos
+                    var activeSinglePointerId = down.id
                     var maxPointersSeen = 1
-                    var flickTriggered = false
+                    var isSingleFingerPanning = false
+                    val wasZoomedAtDown = state.userZoomMultiplier > 1.02f
+                    val touchSlop = viewConfiguration.touchSlop
 
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val pressed = event.changes.filter { it.pressed }
-                        if (pressed.isEmpty()) {
-                            // Gesture ended: check if it was a single-finger horizontal flick
-                            if (maxPointersSeen == 1 && !flickTriggered && !disableFlick) {
-                                val dx = lastSinglePos.x - startPos.x
-                                val dy = lastSinglePos.y - startPos.y
-                                if (abs(dx) > flickThresholdPx && abs(dx) > abs(dy) * 1.35f) {
-                                    if (dx < 0f) onFlickNext?.invoke() else onFlickPrevious?.invoke()
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) {
+                                state.isGestureActive = false
+                                if (maxPointersSeen >= 2 && state.userZoomMultiplier > 1.12f) {
+                                    state.previousZoomMultiplier = state.userZoomMultiplier.coerceIn(1.15f, 5.0f)
+                                    state.previousPanOffsetPx = state.panOffsetPx
                                 }
+                                // Gesture ended: check if it was an unzoomed single-finger horizontal flick
+                                if (!wasZoomedAtDown && state.userZoomMultiplier <= 1.02f && maxPointersSeen == 1 && !isSingleFingerPanning && !disableFlick) {
+                                    val dx = lastSinglePos.x - startPos.x
+                                    val dy = lastSinglePos.y - startPos.y
+                                    if (abs(dx) > flickThresholdPx && abs(dx) > abs(dy) * 1.35f) {
+                                        if (dx < 0f) onFlickNext?.invoke() else onFlickPrevious?.invoke()
+                                    }
+                                }
+                                break
                             }
-                            break
-                        }
 
-                        if (pressed.size > maxPointersSeen) {
-                            maxPointersSeen = pressed.size
-                        }
+                            if (pressed.size > maxPointersSeen) {
+                                maxPointersSeen = pressed.size
+                            }
 
-                        if (pressed.size >= 2) {
-                            // Two-finger pinch-to-zoom anchored at the pinch centroid
-                            val zoomChange = event.calculateZoom()
-                            val panChange = event.calculatePan()
-                            val centroid = event.calculateCentroid(useCurrent = false)
+                            if (pressed.size >= 2) {
+                                state.isGestureActive = true
+                                // Two-finger pinch-to-zoom anchored at the pinch centroid
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                val centroid = event.calculateCentroid(useCurrent = false)
 
-                            val prevZoom = state.userZoomMultiplier
-                            val newZoom = (prevZoom * zoomChange).coerceIn(1f, 5.0f)
-                            val zoomRatio = newZoom / prevZoom
+                                val prevZoom = state.userZoomMultiplier
+                                val newZoom = (prevZoom * zoomChange).coerceIn(1f, 5.0f)
+                                val zoomRatio = newZoom / prevZoom
 
-                            val cx = state.viewportSizePx.width / 2f
-                            val cy = state.viewportSizePx.height / 2f
-                            val rawPan = Offset(
-                                x = (state.panOffsetPx.x - (centroid.x - cx)) * zoomRatio + (centroid.x - cx) + panChange.x,
-                                y = (state.panOffsetPx.y - (centroid.y - cy)) * zoomRatio + (centroid.y - cy) + panChange.y
-                            )
-                            state.userZoomMultiplier = if (newZoom <= 1.02f) 1f else newZoom
-                            state.panOffsetPx = if (state.userZoomMultiplier <= 1.02f) {
-                                Offset.Zero
-                            } else {
-                                ViewportScaleMath.clampPanToPageBounds(
-                                    panPx = rawPan,
-                                    viewportSizePx = state.viewportSizePx,
-                                    effectivePxPerPt = targetBaseScale * state.userZoomMultiplier,
-                                    pageWidthPt = pageSetup.widthPt,
-                                    pageHeightPt = pageSetup.heightPt,
-                                    twoPageSpread = twoPageSpread
+                                val cx = state.viewportSizePx.width / 2f
+                                val cy = state.viewportSizePx.height / 2f
+                                val rawPan = Offset(
+                                    x = (state.panOffsetPx.x - (centroid.x - cx)) * zoomRatio + (centroid.x - cx) + panChange.x,
+                                    y = (state.panOffsetPx.y - (centroid.y - cy)) * zoomRatio + (centroid.y - cy) + panChange.y
                                 )
-                            }
-                            event.changes.forEach { if (it.positionChanged()) it.consume() }
-                        } else if (pressed.size == 1) {
-                            val curPos = pressed.first().position
-                            // In FIT_WIDTH when page is taller than viewport, allow vertical-only scroll while keeping X centered
-                            if (state.fitMode == ViewportFitMode.FIT_WIDTH && state.userZoomMultiplier <= 1.02f) {
-                                val dy = curPos.y - prevSinglePos.y
-                                val dx = curPos.x - prevSinglePos.x
-                                if (abs(dy) > abs(dx) * 1.2f) {
-                                    val clamped = ViewportScaleMath.clampPanToPageBounds(
-                                        panPx = Offset(0f, state.panOffsetPx.y + dy),
+                                state.userZoomMultiplier = if (newZoom <= 1.02f) 1f else newZoom
+                                state.panOffsetPx = if (state.userZoomMultiplier <= 1.02f && state.fitMode != ViewportFitMode.ACTUAL_100) {
+                                    Offset.Zero
+                                } else {
+                                    ViewportScaleMath.clampPanToPageBounds(
+                                        panPx = rawPan,
                                         viewportSizePx = state.viewportSizePx,
                                         effectivePxPerPt = targetBaseScale * state.userZoomMultiplier,
                                         pageWidthPt = pageSetup.widthPt,
                                         pageHeightPt = pageSetup.heightPt,
                                         twoPageSpread = twoPageSpread
                                     )
-                                    state.panOffsetPx = Offset(0f, clamped.y)
                                 }
+                                activeSinglePointerId = pressed.first().id
+                                prevSinglePos = pressed.first().position
+                                lastSinglePos = pressed.first().position
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            } else if (pressed.size == 1) {
+                                val change = pressed.first()
+                                if (change.id != activeSinglePointerId) {
+                                    activeSinglePointerId = change.id
+                                    prevSinglePos = change.position
+                                    lastSinglePos = change.position
+                                    continue
+                                }
+                                if (change.isConsumed) {
+                                    prevSinglePos = change.position
+                                    lastSinglePos = change.position
+                                    continue
+                                }
+
+                                val curPos = change.position
+                                val canPan2D = state.userZoomMultiplier > 1.02f || state.fitMode == ViewportFitMode.ACTUAL_100
+                                if (canPan2D) {
+                                    if (!isSingleFingerPanning) {
+                                        if ((curPos - startPos).getDistance() > touchSlop) {
+                                            isSingleFingerPanning = true
+                                            state.isGestureActive = true
+                                            prevSinglePos = curPos
+                                        }
+                                    } else {
+                                        val delta = curPos - prevSinglePos
+                                        state.panOffsetPx = ViewportScaleMath.clampPanToPageBounds(
+                                            panPx = state.panOffsetPx + delta,
+                                            viewportSizePx = state.viewportSizePx,
+                                            effectivePxPerPt = targetBaseScale * state.userZoomMultiplier,
+                                            pageWidthPt = pageSetup.widthPt,
+                                            pageHeightPt = pageSetup.heightPt,
+                                            twoPageSpread = twoPageSpread
+                                        )
+                                        if (change.positionChanged()) change.consume()
+                                    }
+                                } else if (state.fitMode == ViewportFitMode.FIT_WIDTH) {
+                                    // In FIT_WIDTH when page is taller than viewport, allow vertical-only scroll while keeping X centered
+                                    val dy = curPos.y - prevSinglePos.y
+                                    val dx = curPos.x - prevSinglePos.x
+                                    if (abs(curPos.y - startPos.y) > touchSlop && abs(dy) > abs(dx) * 1.2f) {
+                                        state.isGestureActive = true
+                                        val clamped = ViewportScaleMath.clampPanToPageBounds(
+                                            panPx = Offset(0f, state.panOffsetPx.y + dy),
+                                            viewportSizePx = state.viewportSizePx,
+                                            effectivePxPerPt = targetBaseScale * state.userZoomMultiplier,
+                                            pageWidthPt = pageSetup.widthPt,
+                                            pageHeightPt = pageSetup.heightPt,
+                                            twoPageSpread = twoPageSpread
+                                        )
+                                        state.panOffsetPx = Offset(0f, clamped.y)
+                                        if (change.positionChanged()) change.consume()
+                                    }
+                                }
+                                prevSinglePos = curPos
+                                lastSinglePos = curPos
                             }
-                            prevSinglePos = curPos
-                            lastSinglePos = curPos
                         }
+                    } finally {
+                        state.isGestureActive = false
                     }
                 }
             }
     ) {
-        content(effectivePxPerPt, animatedPan, state.viewportSizePx)
+        Box(modifier = Modifier.fillMaxSize().nightCanvasFilter(nightCanvasMode)) {
+            content(effectivePxPerPt, animatedPan, state.viewportSizePx)
+        }
 
         if (showRuler && state.viewportSizePx.width > 0) {
             PhysicalPageRuler(

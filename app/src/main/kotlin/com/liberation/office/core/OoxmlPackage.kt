@@ -46,7 +46,7 @@ class OoxmlPackage(
     fun getImageSource(path: String): ImageSource? {
         val norm = normalizePath(path)
         if (norm in removedEntries) return null
-        entries[norm]?.let { return ImageSource.Bytes(it, "mem_${norm}_${it.size}") }
+        entries[norm]?.let { return ImageSource.Bytes(it, "mem_${norm}_${it.size}_${it.contentHashCode()}") }
         val zipPath = diskEntryIndex[norm] ?: return null
         val file = backingZipFile ?: return null
         return ImageSource.ZipRef(file, zipPath)

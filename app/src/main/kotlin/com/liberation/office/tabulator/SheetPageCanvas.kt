@@ -587,6 +587,14 @@ fun SheetPageCanvas(
                 originYPt = py + m.top.toFloat(),
                 drawHeadersAndFooters = true
             )
+            drawFreezePaneGuides(
+                canvas = canvas,
+                sheet = sheet,
+                slice = slice,
+                originXPt = m.left.toFloat(),
+                originYPt = py + m.top.toFloat(),
+                fitScale = fitScale
+            )
 
             if (isEditMode) {
                 drawSelectionOverlay(
@@ -613,6 +621,14 @@ fun SheetPageCanvas(
                 originXPt = 0f,
                 originYPt = 0f,
                 drawHeadersAndFooters = false
+            )
+            drawFreezePaneGuides(
+                canvas = canvas,
+                sheet = sheet,
+                slice = fullSlice,
+                originXPt = 0f,
+                originYPt = 0f,
+                fitScale = 1.0f
             )
             // Dashed blue A4 page-break guides
             val breakPaint = Paint().apply {
@@ -688,6 +704,37 @@ private fun drawSelectionOverlay(
 
     canvas.drawRect(x1, y1, x1 + w, y1 + h, selFillPaint)
     canvas.drawRect(x1, y1, x1 + w, y1 + h, selBorderPaint)
+}
+
+private fun drawFreezePaneGuides(
+    canvas: Canvas,
+    sheet: SheetModel,
+    slice: SheetPageSlice,
+    originXPt: Float,
+    originYPt: Float,
+    fitScale: Float
+) {
+    if (sheet.frozenRows <= 0 && sheet.frozenCols <= 0) return
+    val freezePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(220, 14, 165, 233)
+        style = Paint.Style.STROKE
+        strokeWidth = 1.6f
+    }
+    val totalW = (slice.colStart..slice.colEnd)
+        .sumOf { if (it in sheet.hiddenCols) 0.0 else sheet.colWidthPt(it) }.toFloat() * fitScale
+    val totalH = (slice.rowStart..slice.rowEnd)
+        .sumOf { if (it in sheet.hiddenRows) 0.0 else sheet.rowHeightPt(it) }.toFloat() * fitScale
+
+    if (sheet.frozenRows > 0 && (sheet.frozenRows - 1) in slice.rowStart..slice.rowEnd) {
+        val fy = originYPt + (slice.rowStart until sheet.frozenRows)
+            .sumOf { if (it in sheet.hiddenRows) 0.0 else sheet.rowHeightPt(it) }.toFloat() * fitScale
+        canvas.drawLine(originXPt, fy, originXPt + totalW, fy, freezePaint)
+    }
+    if (sheet.frozenCols > 0 && (sheet.frozenCols - 1) in slice.colStart..slice.colEnd) {
+        val fx = originXPt + (slice.colStart until sheet.frozenCols)
+            .sumOf { if (it in sheet.hiddenCols) 0.0 else sheet.colWidthPt(it) }.toFloat() * fitScale
+        canvas.drawLine(fx, originYPt, fx, originYPt + totalH, freezePaint)
+    }
 }
 
 private fun hitTestSheet(

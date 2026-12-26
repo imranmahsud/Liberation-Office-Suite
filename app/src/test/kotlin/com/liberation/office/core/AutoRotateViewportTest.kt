@@ -84,4 +84,70 @@ class AutoRotateViewportTest {
         assertTrue("Expected negative X pan when zooming to right half", panBottomRight.x < 0f)
         assertTrue("Expected negative Y pan when zooming to bottom half", panBottomRight.y < 0f)
     }
+
+    @Test
+    fun doubleTapTogglesDefaultAndPreviousZoomAndPreservesAcrossResets() {
+        val page = PageSetupSpec.A4_LANDSCAPE_SLIDE
+        val state = FixedPageViewportState(ViewportFitMode.FIT_PAGE)
+        state.viewportSizePx = IntSize(1080, 2200)
+        val baseScale = ViewportScaleMath.computeFitScalePxPerPt(
+            pageWidthPt = page.widthPt,
+            pageHeightPt = page.heightPt,
+            viewportWidthPx = 1080f,
+            viewportHeightPx = 2200f,
+            fitMode = ViewportFitMode.FIT_PAGE,
+            densityDpi = 420f
+        )
+
+        // Simulate two-finger pinch to 3.4x
+        state.userZoomMultiplier = 3.4f
+        state.panOffsetPx = Offset(120f, -80f)
+
+        // First double-tap in zoomed state -> returns to Default Zoom (1.0x) and remembers 3.4x
+        state.handleDoubleTap(Offset(540f, 1100f), baseScale, page.widthPt, page.heightPt)
+        assertEquals(1f, state.userZoomMultiplier, 0.001f)
+        assertEquals(Offset.Zero, state.panOffsetPx)
+        assertEquals(3.4f, state.previousZoomMultiplier, 0.001f)
+
+        // Second double-tap in PREVIOUS_ZOOM mode -> restores 3.4x
+        state.handleDoubleTap(Offset(300f, 900f), baseScale, page.widthPt, page.heightPt)
+        assertEquals(3.4f, state.userZoomMultiplier, 0.001f)
+
+        // Resetting on slide change preserves previousZoomMultiplier
+        state.resetToFit(ViewportFitMode.FIT_PAGE)
+        assertEquals(1f, state.userZoomMultiplier, 0.001f)
+        assertEquals(3.4f, state.previousZoomMultiplier, 0.001f)
+
+        // Switch to DEFAULT_ZOOM mode -> double-tap zooms to 2.5x preset instead of 3.4x
+        state.toggleDoubleTapMode()
+        assertEquals(DoubleTapZoomMode.DEFAULT_ZOOM, state.doubleTapMode)
+        state.handleDoubleTap(Offset(540f, 1100f), baseScale, page.widthPt, page.heightPt)
+        assertEquals(2.5f, state.userZoomMultiplier, 0.001f)
+    }
+
+    @Test
+    fun singleFingerPanClampsToZoomedBoundsInBothAxes() {
+        val page = PageSetupSpec.A4_LANDSCAPE_SLIDE
+        val vp = IntSize(1080, 2200)
+        val baseScale = ViewportScaleMath.computeFitScalePxPerPt(
+            pageWidthPt = page.widthPt,
+            pageHeightPt = page.heightPt,
+            viewportWidthPx = vp.width.toFloat(),
+            viewportHeightPx = vp.height.toFloat(),
+            fitMode = ViewportFitMode.FIT_PAGE,
+            densityDpi = 420f
+        )
+        val effective = baseScale * 3.0f
+        val clamped = ViewportScaleMath.clampPanToPageBounds(
+            panPx = Offset(5000f, -5000f),
+            viewportSizePx = vp,
+            effectivePxPerPt = effective,
+            pageWidthPt = page.widthPt,
+            pageHeightPt = page.heightPt
+        )
+        val expectedMaxX = (page.widthPt.toFloat() * effective - vp.width) / 2f
+        val expectedMaxY = ((page.heightPt.toFloat() * effective - vp.height) / 2f).coerceAtLeast(0f)
+        assertEquals(expectedMaxX, clamped.x, 0.5f)
+        assertEquals(-expectedMaxY, clamped.y, 0.5f)
+    }
 }

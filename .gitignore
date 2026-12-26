@@ -22,3 +22,7 @@ Thumbs.db
 
 # Keep Gradle Wrapper JAR
 !gradle/wrapper/gradle-wrapper.jar
+
+# Local third-party reference APK bundles
+AppsREA/
+*.apks
