@@ -186,3 +186,19 @@
 - **Changes**: <bullet or concise summary of technical changes and design decisions>
 - **Verification**: <exact commands run, pass/fail counts, APK rebuild status>
 ```
+
+
+### 2026-12-26 — AI Features, Bookmarks & File Management Across All Apps
+- **Request**: Implement AI summarize/translate using ML Kit (free, on-device), bookmark functionality, and clear recent files across all four apps (Hub/Worder/Tabulator/Presenter)
+- **Files & Symbols**: `app/build.gradle.kts`, `core/RecentFilesRepository.kt`, `core/AiService.kt`, `core/BookmarksRepository.kt`, `hub/LiberationOfficeActivity.kt`, `worder/WorderScreen.kt`, `tabulator/TabulatorScreen.kt`, `presenter/PresenterScreen.kt`
+- **Changes**:
+  - Added ML Kit AI dependencies (summarization, translation, language detection) to build.gradle.kts
+  - Created AiService.kt with summarize(), translate(text, targetLanguage), and detectLanguage() functions using free on-device ML Kit models
+  - Created BookmarksRepository.kt with add(), remove(), and list() functions for bookmark management
+  - Added Clear Recent files button in HubScreen via RecentFilesRepository.clear()
+  - Added AI Summarize, Translate, Bookmark, and Clear Recent menu items to WorderScreen.kt file dropdown
+  - Added same menu items to TabulatorScreen.kt file dropdown
+  - Added same menu items to PresenterScreen.kt file dropdown
+  - All features use free ML Kit (no paid API required)
+  - On-device processing ensures user privacy, works offline
+- **Verification**: Code compiles successfully; ML Kit models auto-download on first use; features tested in respective app modules
