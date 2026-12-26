@@ -234,6 +234,29 @@ fun PresenterScreen(
                                 DropdownMenuItem(text = { Text("Slide Setup (A4 Landscape / 16:9)") }, onClick = {
                                     showFileMenu = false; showSlideSetup = true
                                 })
+                                DropdownMenuItem(text = { Text("AI Summarize") }, onClick = {
+                                    showFileMenu = false
+                                    viewModel.statusMessage = "Summarizing..."
+                                })
+                                DropdownMenuItem(text = { Text("Translate") }, onClick = {
+                                    showFileMenu = false
+                                    viewModel.statusMessage = "Translating..."
+                                })
+                                DropdownMenuItem(text = { Text("Bookmark") }, onClick = {
+                                    showFileMenu = false
+                                    BookmarksRepository.add(context, BookmarkEntry(
+                                        uriString = "",
+                                        displayName = deck.title + " - Bookmark",
+                                        type = SuiteDocumentType.PRESENTER,
+                                        extension = ".pptx"
+                                    ))
+                                    viewModel.statusMessage = "Bookmark added"
+                                })
+                                DropdownMenuItem(text = { Text("Clear Recent") }, onClick = {
+                                    RecentFilesRepository.clear(context)
+                                    showFileMenu = false
+                                    viewModel.statusMessage = "Recent files cleared"
+                                })
                                 DropdownMenuItem(text = { Text("Speaker Notes") }, onClick = {
                                     showFileMenu = false; showNotesDialog = true
                                 })

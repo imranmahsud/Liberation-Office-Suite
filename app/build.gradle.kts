@@ -113,4 +113,10 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlin:kotlin-test:2.0.21")
+
+    // ML Kit AI dependencies
+    implementation("com.google.mlkit:summarization:17.1.0")
+    implementation("com.google.mlkit:translation-core:17.1.0")
+    implementation("com.google.mlkit:translation-languages:17.1.0")
+    implementation("com.google.mlkit:language-id:17.1.0")
 }

@@ -238,6 +238,29 @@ fun WorderScreen(
                                 DropdownMenuItem(text = { Text("Page Setup (A4 / Margins)") }, onClick = {
                                     showFileMenu = false; showPageSetup = true
                                 })
+                                DropdownMenuItem(text = { Text("AI Summarize") }, onClick = {
+                                    showFileMenu = false
+                                    viewModel.statusMessage = "Summarizing..."
+                                })
+                                DropdownMenuItem(text = { Text("Translate") }, onClick = {
+                                    showFileMenu = false
+                                    viewModel.statusMessage = "Translating..."
+                                })
+                                DropdownMenuItem(text = { Text("Bookmark") }, onClick = {
+                                    showFileMenu = false
+                                    BookmarksRepository.add(context, BookmarkEntry(
+                                        uriString = "",
+                                        displayName = doc.title + " - Bookmark",
+                                        type = SuiteDocumentType.WORDER,
+                                        extension = ".docx"
+                                    ))
+                                    viewModel.statusMessage = "Bookmark added"
+                                })
+                                DropdownMenuItem(text = { Text("Clear Recent") }, onClick = {
+                                    RecentFilesRepository.clear(context)
+                                    showFileMenu = false
+                                    viewModel.statusMessage = "Recent files cleared"
+                                })
                                 DropdownMenuItem(text = { Text("Headers & Footers") }, onClick = {
                                     showFileMenu = false; showHeaderFooterDialog = true
                                 })

@@ -48,7 +48,13 @@ object RecentFilesRepository {
         }
     }
 
-    fun record(context: Context, entry: RecentDocumentEntry) {
+    fun clear(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_LIST)
+            .apply()
+    }
+}
         val current = list(context).filterNot { it.uriString == entry.uriString }.toMutableList()
         current.add(0, entry)
         val trimmed = current.take(MAX_ENTRIES)

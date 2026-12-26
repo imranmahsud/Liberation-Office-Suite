@@ -214,6 +214,29 @@ fun TabulatorScreen(
                                 DropdownMenuItem(text = { Text("Find & Replace") }, onClick = {
                                     showFileMenu = false; showFindDialog = true
                                 })
+                                DropdownMenuItem(text = { Text("AI Summarize") }, onClick = {
+                                    showFileMenu = false
+                                    viewModel.statusMessage = "Summarizing..."
+                                })
+                                DropdownMenuItem(text = { Text("Translate") }, onClick = {
+                                    showFileMenu = false
+                                    viewModel.statusMessage = "Translating..."
+                                })
+                                DropdownMenuItem(text = { Text("Bookmark") }, onClick = {
+                                    showFileMenu = false
+                                    BookmarksRepository.add(context, BookmarkEntry(
+                                        uriString = "",
+                                        displayName = "Sheet - Bookmark",
+                                        type = SuiteDocumentType.TABULATOR,
+                                        extension = ".xlsx"
+                                    ))
+                                    viewModel.statusMessage = "Bookmark added"
+                                })
+                                DropdownMenuItem(text = { Text("Clear Recent") }, onClick = {
+                                    RecentFilesRepository.clear(context)
+                                    showFileMenu = false
+                                    viewModel.statusMessage = "Recent files cleared"
+                                })
                                 DropdownMenuItem(
                                     text = { Text(if (formulaErrors.isEmpty()) "Formula Error Audit (0)" else "Formula Error Audit (${formulaErrors.size})") },
                                     onClick = { showFileMenu = false; showAuditDialog = true }

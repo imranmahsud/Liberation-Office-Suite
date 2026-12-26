@@ -157,6 +157,22 @@ private fun HubScreen() {
                 Text("Open Office File from Device Storage")
             }
 
+            Button(
+                onClick = { RecentFilesRepository.clear(context) },
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                shape = RoundedCornerShape(8.dp),
+                colors = ButtonColors(
+                    containerColor = LiberationColors.SlateCard,
+                    contentColor = LiberationColors.TextPrimary
+                )
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = LiberationColors.TextPrimary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Clear Recent")
+                }
+            }
+
             Text(
                 text = "Recent & Pre-Seeded A4 Documents",
                 color = Color.White,
