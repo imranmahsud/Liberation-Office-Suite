@@ -26,3 +26,7 @@ Thumbs.db
 # Local third-party reference APK bundles
 AppsREA/
 *.apks
+
+# Local folder modification timestamp markers
+.last_modified
+.project_marker

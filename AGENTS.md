@@ -4,6 +4,9 @@ This file is automatically loaded by AI coding agents operating in `AG-Liberatio
 
 ## 1. Mandatory Workflow (Every Command)
 
+### Universal Dummy File Rule
+- **After every command that modifies project files**, delete any existing `.project_marker` dummy file in the project root and create a new one (touch/create with current timestamp). This updates the folder's `date modified` so the project folder appears at the top in its parent folder view. The dummy file content is: `Universal rule marker - created by AI agent per user request. Deleted and recreated after each project change so folder modification date updates and appears at top in parent folder view.`
+
 1. **Read `PROJECT_HANDOFF.md` First**:
    - Before scanning or reading Kotlin source files, read `PROJECT_HANDOFF.md`.
    - It documents the complete module/file/symbol map, coordinate systems, viewport gesture state machine, OOXML/binary codecs, canvas renderers, test matrix, known pitfalls, and cumulative change ledger so you do not need to decode source code from scratch.

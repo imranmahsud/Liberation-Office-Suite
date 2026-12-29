@@ -96,6 +96,31 @@ object XmlDomUtils {
         return null
     }
 
+    /**
+     * Reads an OfficeDocument relationship attribute (e.g. `r:id`, `r:embed`, `r:link`, `r:dm`)
+     * without colliding with an unprefixed `id="..."` attribute on the same element (such as `<p:sldId id="256" r:id="rId2"/>`).
+     */
+    fun relAttr(el: Element, localName: String = "id"): String? {
+        val relNs = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        if (el.hasAttributeNS(relNs, localName)) {
+            val v = el.getAttributeNS(relNs, localName)
+            if (v.isNotEmpty()) return v
+        }
+        val attrs = el.attributes
+        for (i in 0 until attrs.length) {
+            val a = attrs.item(i)
+            val ns = a.namespaceURI
+            val name = a.nodeName
+            if ((ns != null && ns.contains("/relationships") && (a.localName == localName || name.endsWith(":$localName"))) ||
+                name == "r:$localName" ||
+                (name.endsWith(":$localName") && name != localName)
+            ) {
+                return a.nodeValue
+            }
+        }
+        return if (localName != "id" && el.hasAttribute(localName)) el.getAttribute(localName) else null
+    }
+
     fun escapeXml(text: String): String = buildString(text.length + 16) {
         for (ch in text) {
             when (ch) {

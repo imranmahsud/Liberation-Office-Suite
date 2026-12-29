@@ -2,14 +2,13 @@ package com.liberation.office.presenter
 
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.Typeface
-import kotlin.math.roundToInt
 import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -20,10 +19,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import com.liberation.office.core.DocumentBitmapCache
+import com.liberation.office.core.MarginsPt
 import com.liberation.office.core.PageSetupSpec
 import com.liberation.office.worder.TextAlignMode
 import com.liberation.office.worder.TextRunSpec
 import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 object SlidePdfRenderer {
@@ -204,6 +207,22 @@ object SlidePdfRenderer {
         canvas.restore()
     }
 
+    private fun createDashEffect(dashKind: String?, strokeW: Float): DashPathEffect? {
+        val d = dashKind?.lowercase() ?: return null
+        if (d == "solid") return null
+        val u = strokeW.coerceAtLeast(1f)
+        val intervals = when (d) {
+            "dot", "sysdot" -> floatArrayOf(u * 1.4f, u * 2.2f)
+            "dash", "sysdash" -> floatArrayOf(u * 4.2f, u * 2.8f)
+            "lgdash" -> floatArrayOf(u * 7.5f, u * 3.2f)
+            "dashdot", "sysdashdot" -> floatArrayOf(u * 4.2f, u * 2.4f, u * 1.4f, u * 2.4f)
+            "lgdashdot" -> floatArrayOf(u * 7.5f, u * 2.8f, u * 1.4f, u * 2.8f)
+            "lgdashdotdot", "sysdashdotdot" -> floatArrayOf(u * 7.5f, u * 2.5f, u * 1.4f, u * 2.2f, u * 1.4f, u * 2.5f)
+            else -> return null
+        }
+        return DashPathEffect(intervals, 0f)
+    }
+
     private fun drawElement(canvas: Canvas, el: SlideElement, slideSetup: PageSetupSpec) {
         val x = el.xPt.toFloat()
         val y = el.yPt.toFloat()
@@ -240,12 +259,13 @@ object SlidePdfRenderer {
                         color = c
                         style = Paint.Style.STROKE
                         strokeWidth = el.strokeWidthPt
+                        createDashEffect(el.strokeDashKind, el.strokeWidthPt)?.let { pathEffect = it }
                     }
                 }
                 if (el.customGeometry != null) {
                     drawCustomGeometry(canvas, el.customGeometry, x, y, w, h, fillPaint, strokePaint, el.flipH, el.flipV)
                 } else {
-                    drawShapeGeometry(canvas, el.shapeKind, x, y, w, h, fillPaint, strokePaint, el.flipH, el.flipV)
+                    drawShapeGeometry(canvas, el.shapeKind, x, y, w, h, fillPaint, strokePaint, el.flipH, el.flipV, el.cornerRadiusRatio)
                 }
                 drawShapeText(canvas, el, x, y, w, h, slideSetup)
             }
@@ -280,118 +300,145 @@ object SlidePdfRenderer {
                 }
             }
             is SlideElement.TableElement -> {
-                val rows = el.rows.size.coerceAtLeast(1)
-                val cols = el.rows.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: 1
-                val rawColWidths = if (el.colWidthsPt.size == cols) el.colWidthsPt else List(cols) { w.toDouble() / cols }
-                val totalColW = rawColWidths.sum().toFloat().coerceAtLeast(1f)
-                val colScale = w / totalColW
-
-                val rawRowHeights = if (el.rowHeightsPt.size == rows) el.rowHeightsPt else List(rows) { h.toDouble() / rows }
-                val totalRowH = rawRowHeights.sum().toFloat().coerceAtLeast(1f)
-                val rowScale = h / totalRowH
-                val rowYs = FloatArray(rows + 1)
-                rowYs[0] = y
-                for (r in 0 until rows) {
-                    rowYs[r + 1] = rowYs[r] + rawRowHeights[r].toFloat() * rowScale
-                }
-
-                val cellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(255, 148, 163, 184)
-                    style = Paint.Style.STROKE
-                    strokeWidth = 0.8f
-                }
-                val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    textSize = 11f
-                    textAlign = Paint.Align.LEFT
-                }
-                for (r in 0 until rows) {
-                    var cx = x
-                    val cy = rowYs[r]
-                    val rh = (rowYs[r + 1] - cy).coerceAtLeast(8f)
-                    var c = 0
-                    while (c < cols) {
-                        val cwBase = rawColWidths[c].toFloat() * colScale
-                        val isVMergeCont = el.cellVMergeContinue.getOrNull(r)?.getOrNull(c) == true
-                        val gSpan = (el.cellGridSpans.getOrNull(r)?.getOrNull(c) ?: 1).coerceIn(1, cols - c)
-                        val rSpan = (el.cellRowSpans.getOrNull(r)?.getOrNull(c) ?: 1).coerceIn(1, rows - r)
-                        var mergedW = 0f
-                        for (sc in c until (c + gSpan)) {
-                            mergedW += rawColWidths[sc].toFloat() * colScale
-                        }
-                        val mergedH = (rowYs[(r + rSpan).coerceAtMost(rows)] - cy).coerceAtLeast(rh)
-
-                        if (!isVMergeCont) {
-                            val explicitFill = el.cellFills.getOrNull(r)?.getOrNull(c)
-                            cellPaint.color = explicitFill ?: if (r == 0) el.headerFillArgb else el.cellFillArgb
-                            canvas.drawRect(cx, cy, cx + mergedW, cy + mergedH, cellPaint)
-                            canvas.drawRect(cx, cy, cx + mergedW, cy + mergedH, borderPaint)
-
-                            val isDarkBg = (Color.red(cellPaint.color) * 299 + Color.green(cellPaint.color) * 587 + Color.blue(cellPaint.color) * 114) / 1000 < 128
-                            val explicitTxtColor = el.cellTextColors.getOrNull(r)?.getOrNull(c)
-                            textPaint.color = explicitTxtColor ?: if (isDarkBg) Color.WHITE else Color.rgb(15, 23, 42)
-                            val explicitBold = el.cellTextBold.getOrNull(r)?.getOrNull(c) ?: (r == 0)
-                            textPaint.typeface = Typeface.create(Typeface.SANS_SERIF, if (explicitBold) Typeface.BOLD else Typeface.NORMAL)
-                            textPaint.textSize = (el.cellFontSizesPt.getOrNull(r)?.getOrNull(c) ?: 10.5f).coerceIn(6f, 24f)
-
-                            val txt = el.rows.getOrNull(r)?.getOrNull(c).orEmpty()
-                            val align = el.cellAlignments.getOrNull(r)?.getOrNull(c) ?: TextAlignMode.LEFT
-                            canvas.save()
-                            canvas.clipRect(cx + 3f, cy + 2f, cx + mergedW - 3f, cy + mergedH - 2f)
-                            val wrapped = wrapPlainText(txt, textPaint, (mergedW - 8f).coerceAtLeast(16f))
-                            val lineStep = (textPaint.textSize * 1.2f).coerceAtLeast(10f)
-                            var ty = cy + textPaint.textSize + 2f
-                            for (line in wrapped) {
-                                if (ty > cy + mergedH - 2f) break
-                                val drawX = when (align) {
-                                    TextAlignMode.CENTER -> {
-                                        textPaint.textAlign = Paint.Align.CENTER
-                                        cx + mergedW / 2f
-                                    }
-                                    TextAlignMode.RIGHT -> {
-                                        textPaint.textAlign = Paint.Align.RIGHT
-                                        cx + mergedW - 4f
-                                    }
-                                    else -> {
-                                        textPaint.textAlign = Paint.Align.LEFT
-                                        cx + 4f
-                                    }
-                                }
-                                canvas.drawText(line, drawX, ty, textPaint)
-                                ty += lineStep
-                            }
-                            textPaint.textAlign = Paint.Align.LEFT
-                            canvas.restore()
-                        }
-                        cx += cwBase
-                        c++
-                    }
-                }
+                drawTableElement(canvas, el, x, y, w, h)
+            }
+            is SlideElement.ChartElement -> {
+                SlideChartRenderer.drawChart(canvas, el.chart, x, y, w, h)
             }
         }
 
         canvas.restore()
     }
 
-    private fun wrapPlainText(text: String, paint: Paint, maxWidth: Float): List<String> {
-        val out = mutableListOf<String>()
-        for (rawLine in text.split('\n')) {
-            val words = rawLine.split(' ')
-            val sb = StringBuilder()
-            for (word in words) {
-                val cand = if (sb.isEmpty()) word else "$sb $word"
-                if (sb.isNotEmpty() && paint.measureText(cand) > maxWidth) {
-                    out.add(sb.toString())
-                    sb.setLength(0)
-                    sb.append(word)
-                } else {
-                    if (sb.isNotEmpty()) sb.append(' ')
-                    sb.append(word)
-                }
-            }
-            out.add(sb.toString())
+    private fun drawTableElement(
+        canvas: Canvas,
+        el: SlideElement.TableElement,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float
+    ) {
+        val rows = el.rows.size.coerceAtLeast(1)
+        val cols = el.rows.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: 1
+        val rawColWidths = if (el.colWidthsPt.size == cols) el.colWidthsPt else List(cols) { w.toDouble() / cols }
+        val totalColW = rawColWidths.sum().toFloat().coerceAtLeast(1f)
+        val colScale = w / totalColW
+
+        val rawRowHeights = if (el.rowHeightsPt.size == rows) el.rowHeightsPt else List(rows) { h.toDouble() / rows }
+        val totalRowH = rawRowHeights.sum().toFloat().coerceAtLeast(1f)
+        val rowScale = h / totalRowH
+        val rowYs = FloatArray(rows + 1)
+        rowYs[0] = y
+        for (r in 0 until rows) {
+            rowYs[r + 1] = rowYs[r] + rawRowHeights[r].toFloat() * rowScale
         }
-        return out
+
+        val cellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+        }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val defaultEdgeColor = Color.argb(255, 217, 211, 184)
+
+        for (r in 0 until rows) {
+            var cx = x
+            val cy = rowYs[r]
+            val rh = (rowYs[r + 1] - cy).coerceAtLeast(8f)
+            var c = 0
+            while (c < cols) {
+                val cwBase = rawColWidths[c].toFloat() * colScale
+                val isVMergeCont = el.cellVMergeContinue.getOrNull(r)?.getOrNull(c) == true
+                val gSpan = (el.cellGridSpans.getOrNull(r)?.getOrNull(c) ?: 1).coerceIn(1, cols - c)
+                val rSpan = (el.cellRowSpans.getOrNull(r)?.getOrNull(c) ?: 1).coerceIn(1, rows - r)
+                var mergedW = 0f
+                for (sc in c until (c + gSpan)) {
+                    mergedW += rawColWidths[sc].toFloat() * colScale
+                }
+                val mergedH = (rowYs[(r + rSpan).coerceAtMost(rows)] - cy).coerceAtLeast(rh)
+
+                if (!isVMergeCont) {
+                    val explicitFill = el.cellFills.getOrNull(r)?.getOrNull(c)
+                    cellPaint.color = explicitFill ?: if (r == 0) el.headerFillArgb else el.cellFillArgb
+                    canvas.drawRect(cx, cy, cx + mergedW, cy + mergedH, cellPaint)
+
+                    val borders = el.cellBorders.getOrNull(r)?.getOrNull(c)
+                    if (borders != null) {
+                        fun drawEdge(edge: TableBorderEdge, x0: Float, y0: Float, x1: Float, y1: Float) {
+                            if (edge.isHidden) return
+                            borderPaint.color = edge.colorArgb ?: defaultEdgeColor
+                            borderPaint.strokeWidth = edge.widthPt.coerceAtLeast(0.45f)
+                            canvas.drawLine(x0, y0, x1, y1, borderPaint)
+                        }
+                        drawEdge(borders.top, cx, cy, cx + mergedW, cy)
+                        drawEdge(borders.bottom, cx, cy + mergedH, cx + mergedW, cy + mergedH)
+                        drawEdge(borders.left, cx, cy, cx, cy + mergedH)
+                        drawEdge(borders.right, cx + mergedW, cy, cx + mergedW, cy + mergedH)
+                    } else {
+                        borderPaint.color = Color.argb(255, 203, 213, 225)
+                        borderPaint.strokeWidth = 0.65f
+                        canvas.drawRect(cx, cy, cx + mergedW, cy + mergedH, borderPaint)
+                    }
+
+                    val isDarkBg = (Color.red(cellPaint.color) * 299 + Color.green(cellPaint.color) * 587 + Color.blue(cellPaint.color) * 114) / 1000 < 128
+                    val fallbackColor = el.cellTextColors.getOrNull(r)?.getOrNull(c)
+                        ?: if (isDarkBg) Color.WHITE else Color.rgb(30, 41, 59)
+                    val fallbackBold = el.cellTextBold.getOrNull(r)?.getOrNull(c) ?: (r == 0)
+                    val fallbackSize = (el.cellFontSizesPt.getOrNull(r)?.getOrNull(c) ?: 10.5f).coerceIn(6f, 24f)
+                    val fallbackAlign = el.cellAlignments.getOrNull(r)?.getOrNull(c) ?: TextAlignMode.LEFT
+
+                    val richParas = el.cellParagraphs.getOrNull(r)?.getOrNull(c)?.takeIf { it.isNotEmpty() }
+                        ?: listOf(
+                            SlideTextParagraph(
+                                runs = listOf(
+                                    TextRunSpec(
+                                        text = el.rows.getOrNull(r)?.getOrNull(c).orEmpty(),
+                                        fontSizePt = fallbackSize,
+                                        bold = fallbackBold,
+                                        colorArgb = fallbackColor
+                                    )
+                                ),
+                                alignment = fallbackAlign
+                            )
+                        )
+
+                    val margins = el.cellMarginsPt.getOrNull(r)?.getOrNull(c)
+                        ?: MarginsPt(left = 5.4, top = 2.0, right = 5.4, bottom = 2.0)
+                    val padL = margins.left.toFloat().coerceIn(2f, mergedW * 0.25f)
+                    val padR = margins.right.toFloat().coerceIn(2f, mergedW * 0.25f)
+                    val padT = margins.top.toFloat().coerceIn(1f, mergedH * 0.25f)
+                    val padB = margins.bottom.toFloat().coerceIn(1f, mergedH * 0.25f)
+
+                    val availCellW = (mergedW - padL - padR).coerceAtLeast(10f)
+                    val availCellH = (mergedH - padT - padB).coerceAtLeast(6f)
+                    val vAnchor = el.cellVerticalAnchors.getOrNull(r)?.getOrNull(c) ?: TextVerticalAnchor.MIDDLE
+
+                    drawRichParagraphBlock(
+                        canvas = canvas,
+                        paragraphs = richParas,
+                        paint = textPaint,
+                        boxX = cx,
+                        boxY = cy,
+                        boxW = mergedW,
+                        boxH = mergedH,
+                        insetL = padL,
+                        insetT = padT,
+                        insetR = padR,
+                        insetB = padB,
+                        availW = availCellW,
+                        availH = availCellH,
+                        verticalAnchor = vAnchor,
+                        initialScale = 1.0f,
+                        allowShrinkToFit = true,
+                        isTableCell = true,
+                        noTextWrap = false,
+                        clipToBox = true,
+                        slideSetup = null
+                    )
+                }
+                cx += cwBase
+                c++
+            }
+        }
     }
 
     private fun buildCustomGeometryPath(
@@ -451,7 +498,8 @@ object SlidePdfRenderer {
         w: Float,
         h: Float,
         flipH: Boolean = false,
-        flipV: Boolean = false
+        flipV: Boolean = false,
+        cornerRadiusRatio: Float? = null
     ): Path {
         val path = Path()
         when (kind) {
@@ -459,7 +507,12 @@ object SlidePdfRenderer {
                 path.addRect(x, y, x + w, y + h, Path.Direction.CW)
             }
             ShapeKind.ROUNDED_RECT, ShapeKind.ROUND_2_RECT -> {
-                path.addRoundRect(RectF(x, y, x + w, y + h), 14f, 14f, Path.Direction.CW)
+                val r = if (cornerRadiusRatio != null) {
+                    minOf(w, h) * cornerRadiusRatio.coerceIn(0f, 0.5f)
+                } else {
+                    (minOf(w, h) * 0.16667f).coerceAtMost(14f)
+                }
+                path.addRoundRect(RectF(x, y, x + w, y + h), r, r, Path.Direction.CW)
             }
             ShapeKind.SNIP_RECT, ShapeKind.SNIP_2_RECT -> {
                 val c = minOf(w, h) * 0.2f
@@ -610,10 +663,11 @@ object SlidePdfRenderer {
         fill: Paint?,
         stroke: Paint?,
         flipH: Boolean = false,
-        flipV: Boolean = false
+        flipV: Boolean = false,
+        cornerRadiusRatio: Float? = null
     ) {
         if (fill == null && stroke == null) return
-        val path = buildShapeGeometryPath(kind, x, y, w, h, flipH, flipV)
+        val path = buildShapeGeometryPath(kind, x, y, w, h, flipH, flipV, cornerRadiusRatio)
         if (fill != null && kind != ShapeKind.LINE && kind != ShapeKind.STRAIGHT_CONNECTOR && kind != ShapeKind.ARC) {
             canvas.drawPath(path, fill)
         }
@@ -658,7 +712,13 @@ object SlidePdfRenderer {
         val totalWidth: Float,
         val heightPt: Float,
         val ascentPt: Float,
-        val alignment: TextAlignMode
+        val alignment: TextAlignMode,
+        val leftIndentPt: Float = 0f,
+        val bulletText: String? = null,
+        val bulletRun: TextRunSpec? = null,
+        val bulletXOffsetPt: Float = 0f,
+        val spaceBeforePt: Float = 0f,
+        val spaceAfterPt: Float = 0f
     )
 
     private fun drawShapeText(
@@ -672,57 +732,172 @@ object SlidePdfRenderer {
     ) {
         if (el.paragraphs.isEmpty()) return
         val availW = (w - el.insetLeftPt - el.insetRightPt).coerceAtLeast(16f)
-        val availH = (h - el.insetTopPt - el.insetBottomPt).coerceAtLeast(12f)
+        val availH = (h - el.insetTopPt - el.insetBottomPt).coerceAtLeast(10f)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val maxBaseFontPt = el.paragraphs.flatMap { it.runs }.maxOfOrNull { it.fontSizePt } ?: 14f
 
+        drawRichParagraphBlock(
+            canvas = canvas,
+            paragraphs = el.paragraphs,
+            paint = paint,
+            boxX = x,
+            boxY = y,
+            boxW = w,
+            boxH = h,
+            insetL = el.insetLeftPt,
+            insetT = el.insetTopPt,
+            insetR = el.insetRightPt,
+            insetB = el.insetBottomPt,
+            availW = availW,
+            availH = availH,
+            verticalAnchor = el.verticalAnchor,
+            initialScale = el.fontScalePct.coerceIn(0.4f, 1.0f),
+            allowShrinkToFit = !el.expandShapeToFitText && !el.isTextBox && el.autoFitFont,
+            allowEmergencyShrink = !el.expandShapeToFitText && !el.isTextBox,
+            allowWrapOverflowShrink = !el.expandShapeToFitText && availH >= maxBaseFontPt * 1.05f,
+            isTableCell = false,
+            noTextWrap = el.noTextWrap,
+            clipToBox = !(el.expandShapeToFitText || el.isTextBox),
+            slideSetup = slideSetup
+        )
+    }
+
+    private fun drawRichParagraphBlock(
+        canvas: Canvas,
+        paragraphs: List<SlideTextParagraph>,
+        paint: Paint,
+        boxX: Float,
+        boxY: Float,
+        boxW: Float,
+        boxH: Float,
+        insetL: Float,
+        insetT: Float,
+        insetR: Float,
+        insetB: Float,
+        availW: Float,
+        availH: Float,
+        verticalAnchor: TextVerticalAnchor,
+        initialScale: Float,
+        allowShrinkToFit: Boolean,
+        allowEmergencyShrink: Boolean = false,
+        allowWrapOverflowShrink: Boolean = false,
+        isTableCell: Boolean,
+        noTextWrap: Boolean,
+        clipToBox: Boolean,
+        slideSetup: PageSetupSpec?
+    ) {
         fun configureRunPaint(run: TextRunSpec, scale: Float) {
-            paint.color = run.colorArgb
-            paint.textSize = (run.fontSizePt * scale).coerceAtLeast(6f)
-            val style = when {
-                run.bold && run.italic -> Typeface.BOLD_ITALIC
-                run.bold -> Typeface.BOLD
-                run.italic -> Typeface.ITALIC
-                else -> Typeface.NORMAL
-            }
-            val base = when {
-                run.fontFamily.contains("Times", true) || run.fontFamily.contains("Georgia", true) -> Typeface.SERIF
-                run.fontFamily.contains("Courier", true) -> Typeface.MONOSPACE
-                else -> Typeface.SANS_SERIF
-            }
-            paint.typeface = Typeface.create(base, style)
-            paint.isUnderlineText = run.underline
+            SlideTypography.configurePaint(
+                paint = paint,
+                fontFamily = run.fontFamily,
+                fontSizePt = (run.fontSizePt * scale).coerceAtLeast(5.5f),
+                bold = run.bold,
+                italic = run.italic,
+                underline = run.underline,
+                colorArgb = run.colorArgb
+            )
         }
 
-        fun layoutWithScale(scale: Float): List<WrappedLine> {
+        fun layoutWithScale(scale: Float, lineMultScale: Float = 1f): List<WrappedLine> {
             val lines = mutableListOf<WrappedLine>()
-            for (p in el.paragraphs) {
+            val lastIdx = paragraphs.lastIndex
+
+            paragraphs.forEachIndexed { pIdx, p ->
+                val spBefore = if (pIdx > 0) p.spaceBeforePt * scale else 0f
+                val spAfter = if (pIdx < lastIdx) p.spaceAfterPt * scale else 0f
+
                 if (p.isSpacerOnly) {
                     val spSz = (p.runs.firstOrNull()?.fontSizePt ?: 14f) * scale
-                    lines.add(WrappedLine(emptyList(), 0f, spSz * 0.9f, spSz * 0.7f, p.alignment))
-                    continue
+                    lines.add(
+                        WrappedLine(
+                            spans = emptyList(),
+                            totalWidth = 0f,
+                            heightPt = spSz * 0.85f,
+                            ascentPt = spSz * 0.68f,
+                            alignment = p.alignment,
+                            spaceBeforePt = spBefore,
+                            spaceAfterPt = spAfter
+                        )
+                    )
+                    return@forEachIndexed
                 }
-                val bulletPrefix = if (p.bulleted) "• " else ""
-                val runs = if (bulletPrefix.isNotEmpty() && p.runs.isNotEmpty()) {
-                    listOf(p.runs.first().copy(text = bulletPrefix + p.runs.first().text)) + p.runs.drop(1)
-                } else p.runs
 
+                val firstRun = p.runs.firstOrNull() ?: TextRunSpec("")
+                val bulletRun = if (p.bulleted) {
+                    firstRun.copy(
+                        text = p.bulletChar,
+                        fontSizePt = firstRun.fontSizePt * p.bulletSizePct.coerceIn(0.5f, 1.5f),
+                        colorArgb = p.bulletColorArgb ?: firstRun.colorArgb,
+                        underline = false
+                    )
+                } else null
+
+                val bulletAdvancePt = if (bulletRun != null) {
+                    configureRunPaint(bulletRun, scale)
+                    paint.measureText("${p.bulletChar} ")
+                } else 0f
+
+                val rawMarL = (p.marginLeftPt * scale).coerceIn(0f, availW * 0.45f)
+                val rawFirstX = (p.marginLeftPt + p.firstLineIndentPt) * scale
+                val bulletXOff: Float
+                val firstLineTextLeft: Float
+                val contLineTextLeft: Float
+
+                if (p.bulleted) {
+                    bulletXOff = rawFirstX.coerceAtLeast(0f)
+                    val minAfterBullet = bulletXOff + bulletAdvancePt
+                    firstLineTextLeft = max(rawMarL, minAfterBullet).coerceAtMost(availW * 0.55f)
+                    contLineTextLeft = if (rawMarL > 1f) {
+                        max(rawMarL, minAfterBullet).coerceAtMost(availW * 0.55f)
+                    } else {
+                        minAfterBullet.coerceAtMost(availW * 0.55f)
+                    }
+                } else {
+                    bulletXOff = 0f
+                    firstLineTextLeft = rawFirstX.coerceIn(0f, availW * 0.45f)
+                    contLineTextLeft = rawMarL
+                }
+
+                val pLines = mutableListOf<WrappedLine>()
                 val currentLine = mutableListOf<WrappedSpan>()
                 var curW = 0f
 
+                fun currentLineIndent(): Float = if (pLines.isEmpty()) firstLineTextLeft else contLineTextLeft
+                fun currentLineAvailW(): Float = (availW - currentLineIndent()).coerceAtLeast(12f)
+
+                val lineMult = ((if (isTableCell) min(p.lineSpacingMult, 1.15f) else p.lineSpacingMult) * lineMultScale)
+                    .coerceIn(0.95f, 2.2f)
+
                 fun flushLine() {
-                    val maxH = (currentLine.maxOfOrNull { it.run.fontSizePt * scale * 1.22f } ?: 14f * scale)
-                    val maxAsc = (currentLine.maxOfOrNull { it.run.fontSizePt * scale * 0.92f } ?: 11f * scale)
-                    lines.add(WrappedLine(currentLine.toList(), curW, maxH, maxAsc, p.alignment))
+                    val maxFont = currentLine.maxOfOrNull { it.run.fontSizePt * scale } ?: (firstRun.fontSizePt * scale)
+                    val maxH = maxFont * lineMult
+                    val maxAsc = maxFont * 0.88f
+                    val isFirstOfP = pLines.isEmpty()
+                    pLines.add(
+                        WrappedLine(
+                            spans = currentLine.toList(),
+                            totalWidth = curW,
+                            heightPt = maxH,
+                            ascentPt = maxAsc,
+                            alignment = p.alignment,
+                            leftIndentPt = if (isFirstOfP) firstLineTextLeft else contLineTextLeft,
+                            bulletText = if (isFirstOfP && p.bulleted) p.bulletChar else null,
+                            bulletRun = if (isFirstOfP) bulletRun else null,
+                            bulletXOffsetPt = bulletXOff,
+                            spaceBeforePt = if (isFirstOfP) spBefore else 0f,
+                            spaceAfterPt = 0f
+                        )
+                    )
                     currentLine.clear()
                     curW = 0f
                 }
 
-                for (run in runs) {
+                for (run in p.runs) {
                     configureRunPaint(run, scale)
                     val subLines = run.text.split('\n')
                     subLines.forEachIndexed { lineIdx, sub ->
                         if (lineIdx > 0) flushLine()
-                        if (el.noTextWrap) {
+                        if (noTextWrap) {
                             val pw = paint.measureText(sub)
                             currentLine.add(WrappedSpan(sub, run, pw))
                             curW += pw
@@ -731,20 +906,22 @@ object SlidePdfRenderer {
                             for (part in parts) {
                                 if (part.isEmpty()) continue
                                 val pw = paint.measureText(part)
-                                if (currentLine.isNotEmpty() && curW + pw > availW && part.trim().isNotEmpty()) {
+                                val lineAvail = currentLineAvailW()
+                                if (currentLine.isNotEmpty() && curW + pw > lineAvail && part.trim().isNotEmpty()) {
                                     flushLine()
                                 }
-                                if (pw > availW && part.trim().length > 1) {
+                                val activeAvail = currentLineAvailW()
+                                if (pw > activeAvail && part.trim().length > 1) {
                                     var offset = 0
                                     while (offset < part.length) {
                                         var end = offset + 1
-                                        while (end <= part.length && paint.measureText(part.substring(offset, end)) <= availW) {
+                                        while (end <= part.length && paint.measureText(part.substring(offset, end)) <= currentLineAvailW()) {
                                             end++
                                         }
                                         val fitEnd = (end - 1).coerceAtLeast(offset + 1)
                                         val slice = part.substring(offset, fitEnd)
                                         val sw = paint.measureText(slice)
-                                        if (currentLine.isNotEmpty() && curW + sw > availW) flushLine()
+                                        if (currentLine.isNotEmpty() && curW + sw > currentLineAvailW()) flushLine()
                                         currentLine.add(WrappedSpan(slice, run, sw))
                                         curW += sw
                                         offset = fitEnd
@@ -758,50 +935,107 @@ object SlidePdfRenderer {
                     }
                 }
                 flushLine()
+                if (pLines.isNotEmpty() && spAfter > 0f) {
+                    val last = pLines.last()
+                    pLines[pLines.lastIndex] = last.copy(spaceAfterPt = spAfter)
+                }
+                lines.addAll(pLines)
             }
             return lines
         }
 
-        var scale = el.fontScalePct.coerceIn(0.4f, 1.0f)
+        fun totalBlockHeight(lines: List<WrappedLine>): Float =
+            lines.sumOf { (it.spaceBeforePt + it.heightPt + it.spaceAfterPt).toDouble() }.toFloat()
+
+        var scale = initialScale
         var wrappedLines = layoutWithScale(scale)
-        var totalTextH = wrappedLines.sumOf { it.heightPt.toDouble() }.toFloat()
-        val allowShrink = !el.expandShapeToFitText && !el.isTextBox && (el.autoFitFont || totalTextH > availH * 1.15f)
-        if (allowShrink && totalTextH > availH) {
+        var totalTextH = totalBlockHeight(wrappedLines)
+
+        // Calibri->Android glyph width compensation for non-auto-expanding shapes/textboxes:
+        // When wider system sans-serif glyphs wrap N-line Calibri text into N+1 lines that overflow
+        // the author's explicit box height, step down gently (94%..80%) to restore the intended line count.
+        if (allowWrapOverflowShrink && wrappedLines.size >= 2 && totalTextH > availH * 1.04f) {
+            for (cand in floatArrayOf(0.94f, 0.90f, 0.86f, 0.82f, 0.78f)) {
+                val trial = layoutWithScale(initialScale * cand)
+                val trialH = totalBlockHeight(trial)
+                if (trialH <= availH * 1.03f) {
+                    scale = initialScale * cand
+                    wrappedLines = trial
+                    totalTextH = trialH
+                    break
+                }
+            }
+        }
+
+        // Calibri->Android glyph width compensation in tight single-row table cells:
+        // If a single-paragraph cell without explicit newlines wrapped onto 2 lines only because
+        // Android's system sans-serif is ~8-12% wider than Calibri, and 2 lines overflow the row height,
+        // try a gentle 0.86..0.95 scale first so the label stays on 1 crisp centered line as in PowerPoint.
+        if (isTableCell && paragraphs.size == 1 && !paragraphs[0].fullText().contains('\n') &&
+            wrappedLines.size == 2 && totalTextH > availH
+        ) {
+            for (cand in floatArrayOf(0.93f, 0.88f, 0.84f)) {
+                val trial = layoutWithScale(scale * cand)
+                if (trial.size == 1) {
+                    scale *= cand
+                    wrappedLines = trial
+                    totalTextH = totalBlockHeight(wrappedLines)
+                    break
+                }
+            }
+        }
+
+        val shouldShrink = allowShrinkToFit || (allowEmergencyShrink && totalTextH > availH * 1.15f)
+        if (shouldShrink && totalTextH > availH) {
+            val minScale = if (isTableCell) 0.64f else 0.50f
             var attempts = 0
-            while (totalTextH > availH && scale > 0.5f && attempts < 5) {
-                scale = (scale * (availH / totalTextH).coerceIn(0.7f, 0.95f)).coerceAtLeast(0.5f)
-                wrappedLines = layoutWithScale(scale)
-                totalTextH = wrappedLines.sumOf { it.heightPt.toDouble() }.toFloat()
+            while (totalTextH > availH && scale > minScale && attempts < 6) {
+                val ratio = (availH / totalTextH).coerceIn(0.72f, 0.94f)
+                scale = (scale * ratio).coerceAtLeast(minScale)
+                val lmScale = if (isTableCell && attempts >= 2) 0.92f else 1f
+                wrappedLines = layoutWithScale(scale, lmScale)
+                totalTextH = totalBlockHeight(wrappedLines)
                 attempts++
             }
         }
 
-        var curY = when (el.verticalAnchor) {
-            TextVerticalAnchor.TOP -> y + el.insetTopPt
-            TextVerticalAnchor.MIDDLE -> y + el.insetTopPt + ((availH - totalTextH).coerceAtLeast(0f)) / 2f
-            TextVerticalAnchor.BOTTOM -> y + h - el.insetBottomPt - totalTextH
+        var curY = when (verticalAnchor) {
+            TextVerticalAnchor.TOP -> boxY + insetT
+            TextVerticalAnchor.MIDDLE -> boxY + insetT + ((availH - totalTextH).coerceAtLeast(0f)) / 2f
+            TextVerticalAnchor.BOTTOM -> (boxY + boxH - insetB - totalTextH).coerceAtLeast(boxY + 1f)
         }
 
         canvas.save()
-        if (el.expandShapeToFitText || el.isTextBox) {
+        if (!clipToBox && slideSetup != null) {
             canvas.clipRect(-8f, -8f, slideSetup.widthPt.toFloat() + 8f, slideSetup.heightPt.toFloat() + 8f)
         } else {
-            canvas.clipRect(x - 2f, y - 2f, x + w + 2f, y + h + 2f)
+            val pad = if (isTableCell) 0.5f else 2f
+            canvas.clipRect(boxX - pad, boxY - pad, boxX + boxW + pad, boxY + boxH + pad)
         }
+
         for (line in wrappedLines) {
-            var curX = when (line.alignment) {
-                TextAlignMode.LEFT, TextAlignMode.JUSTIFY -> x + el.insetLeftPt
-                TextAlignMode.CENTER -> x + el.insetLeftPt + ((availW - line.totalWidth).coerceAtLeast(0f)) / 2f
-                TextAlignMode.RIGHT -> x + w - el.insetRightPt - line.totalWidth
-            }
+            curY += line.spaceBeforePt
             val baselineY = curY + line.ascentPt
+
+            if (line.bulletText != null && line.bulletRun != null) {
+                configureRunPaint(line.bulletRun, scale)
+                paint.textAlign = Paint.Align.LEFT
+                canvas.drawText(line.bulletText, boxX + insetL + line.bulletXOffsetPt, baselineY, paint)
+            }
+
+            val lineAvail = (availW - line.leftIndentPt).coerceAtLeast(8f)
+            var curX = when (line.alignment) {
+                TextAlignMode.LEFT, TextAlignMode.JUSTIFY -> boxX + insetL + line.leftIndentPt
+                TextAlignMode.CENTER -> boxX + insetL + line.leftIndentPt + ((lineAvail - line.totalWidth).coerceAtLeast(0f)) / 2f
+                TextAlignMode.RIGHT -> boxX + boxW - insetR - line.totalWidth
+            }
             for (span in line.spans) {
                 configureRunPaint(span.run, scale)
                 paint.textAlign = Paint.Align.LEFT
                 canvas.drawText(span.text, curX, baselineY, paint)
                 curX += span.width
             }
-            curY += line.heightPt
+            curY += line.heightPt + line.spaceAfterPt
         }
         canvas.restore()
     }

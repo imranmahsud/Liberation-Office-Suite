@@ -28,12 +28,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liberation.office.core.*
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -46,13 +48,27 @@ fun TabulatorScreen(
     val activity = context as Activity
     val autoRotate by AutoRotateController.autoRotateEnabled.collectAsState()
     val nightCanvas by NightCanvasController.nightCanvasEnabled.collectAsState()
-    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val viewportState = rememberFixedPageViewportState(ViewportFitMode.FIT_PAGE)
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val viewportState = rememberFixedPageViewportState(
+        if (viewModel.viewMode == TabulatorViewMode.CONTINUOUS_GRID) ViewportFitMode.FIT_WIDTH else ViewportFitMode.FIT_PAGE
+    )
+    val isContinuous = viewModel.viewMode == TabulatorViewMode.CONTINUOUS_GRID
 
     val sheet = viewModel.workbook.activeSheet
     val pageSetup = sheet.printSetup.pageSetup
     val activeStyle = sheet.cells[viewModel.selStart]?.style ?: CellStyleSpec()
     val pages = remember(sheet) { SheetPaginator.paginateSheet(sheet) }
+    val continuousSetup = remember(sheet) { continuousSheetSetup(sheet) }
+    val density = LocalDensity.current
+    val shortScreenWidthDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).coerceAtLeast(320)
+    val continuousScale = remember(isContinuous, viewportState.fitMode, shortScreenWidthDp, density) {
+        if (isContinuous && viewportState.fitMode == ViewportFitMode.FIT_WIDTH) {
+            val shortPx = with(density) { shortScreenWidthDp.dp.toPx() }
+            val padPx = with(density) { 16.dp.toPx() }
+            ((shortPx - padPx) / PageSetupSpec.A4_SHORT_PT.toFloat()).coerceAtLeast(0.25f)
+        } else null
+    }
     val formulaErrors = remember(viewModel.workbook) { FormulaEngine.auditWorkbookErrors(viewModel.workbook) }
 
     var isEditMode by remember { mutableStateOf(false) }
@@ -74,6 +90,10 @@ fun TabulatorScreen(
     var showFilterDialog by remember { mutableStateOf(false) }
     var showAuditDialog by remember { mutableStateOf(false) }
     var showFreezeDialog by remember { mutableStateOf(false) }
+    var aiDialogTitle by remember { mutableStateOf<String?>(null) }
+    var aiDialogText by remember { mutableStateOf("") }
+    var pendingTranslateText by remember { mutableStateOf<String?>(null) }
+    val aiScope = rememberCoroutineScope()
     var rangeSelectMode by remember { mutableStateOf(false) }
     var activeRibbonTab by remember { mutableIntStateOf(0) }
 
@@ -87,7 +107,11 @@ fun TabulatorScreen(
         ActivityResultContracts.CreateDocument("application/vnd.ms-excel")
     ) { uri -> if (uri != null) viewModel.saveInPlaceOrInternal(context, uri, "xls") }
 
-    val pagePillLabel = "${sheet.name.trim().take(10)} · ${(currentPageIndex + 1).coerceAtMost(pages.size)}/${pages.size} ▾"
+    val pagePillLabel = if (isContinuous) {
+        "${sheet.name.trim().take(10)} · Continuous ▾"
+    } else {
+        "${sheet.name.trim().take(10)} · ${(currentPageIndex + 1).coerceAtMost(pages.size)}/${pages.size} ▾"
+    }
 
     Column(
         modifier = Modifier
@@ -146,7 +170,7 @@ fun TabulatorScreen(
                         ) {
                             viewportState.toggleDoubleTapMode()
                         }
-                        if (viewportState.userZoomMultiplier > 1.05f) {
+                        if (kotlin.math.abs(viewportState.userZoomMultiplier - 1f) > 0.05f) {
                             ChromeToolChip(
                                 label = "Reset 100%",
                                 selected = false,
@@ -156,13 +180,17 @@ fun TabulatorScreen(
                             }
                         }
                         ChromeToolChip(
-                            label = if (viewModel.viewMode == TabulatorViewMode.A4_PAGE_LAYOUT) "Page View" else "Full Grid",
+                            label = if (viewModel.viewMode == TabulatorViewMode.A4_PAGE_LAYOUT) "A4 Pages" else "Continuous",
                             selected = viewModel.viewMode == TabulatorViewMode.CONTINUOUS_GRID,
                             accentColor = LiberationColors.TabulatorAccent
                         ) {
-                            viewModel.viewMode = if (viewModel.viewMode == TabulatorViewMode.A4_PAGE_LAYOUT) {
-                                TabulatorViewMode.CONTINUOUS_GRID
-                            } else TabulatorViewMode.A4_PAGE_LAYOUT
+                            if (viewModel.viewMode == TabulatorViewMode.A4_PAGE_LAYOUT) {
+                                viewModel.viewMode = TabulatorViewMode.CONTINUOUS_GRID
+                                viewportState.resetToFit(ViewportFitMode.FIT_WIDTH)
+                            } else {
+                                viewModel.viewMode = TabulatorViewMode.A4_PAGE_LAYOUT
+                                viewportState.resetToFit(ViewportFitMode.FIT_PAGE)
+                            }
                         }
                         ChromeToolChip(
                             label = if (nightCanvas) "Night: ON" else "Night",
@@ -190,8 +218,8 @@ fun TabulatorScreen(
                                 DropdownMenuItem(text = { Text("New A4 Portrait Workbook") }, onClick = {
                                     showFileMenu = false; viewModel.newBlankWorkbook()
                                 })
-                                DropdownMenuItem(text = { Text("Open (.xlsx / .xls / .csv)") }, onClick = {
-                                    showFileMenu = false; openLauncher.launch(arrayOf("*/*"))
+                                DropdownMenuItem(text = { Text("Open (.xlsx / .xls / .ods / .csv / .tsv)") }, onClick = {
+                                    showFileMenu = false; openLauncher.launch(SupportedFormats.tabulatorPickerMimes)
                                 })
                                 DropdownMenuItem(text = { Text("Save") }, onClick = {
                                     showFileMenu = false; viewModel.saveInPlaceOrInternal(context)
@@ -216,11 +244,22 @@ fun TabulatorScreen(
                                 })
                                 DropdownMenuItem(text = { Text("AI Summarize") }, onClick = {
                                     showFileMenu = false
-                                    viewModel.statusMessage = "Summarizing..."
+                                    val plain = viewModel.extractPlainText()
+                                    if (plain.isBlank()) {
+                                        viewModel.statusMessage = "Nothing to summarize"
+                                    } else {
+                                        aiDialogTitle = "Workbook Summary"
+                                        aiDialogText = AiService.formatSummary(AiService.summarize(plain))
+                                    }
                                 })
                                 DropdownMenuItem(text = { Text("Translate") }, onClick = {
                                     showFileMenu = false
-                                    viewModel.statusMessage = "Translating..."
+                                    val plain = viewModel.extractPlainText()
+                                    if (plain.isBlank()) {
+                                        viewModel.statusMessage = "Nothing to translate"
+                                    } else {
+                                        pendingTranslateText = plain
+                                    }
                                 })
                                 DropdownMenuItem(text = { Text("Bookmark") }, onClick = {
                                     showFileMenu = false
@@ -344,18 +383,23 @@ fun TabulatorScreen(
                 )
         ) {
             FixedPageViewportContainer(
-                pageSetup = pageSetup,
+                pageSetup = if (isContinuous) continuousSetup else pageSetup,
                 state = viewportState,
-                showRuler = isEditMode && viewModel.viewMode == TabulatorViewMode.A4_PAGE_LAYOUT && !isChromeHidden,
+                showRuler = isEditMode && !isContinuous && !isChromeHidden,
+                disableFlick = isContinuous,
+                freePan = isContinuous,
+                baseScaleOverridePxPerPt = continuousScale,
+                minZoomMultiplier = 0.02f,
+                maxZoomMultiplier = 100f,
                 nightCanvasMode = nightCanvas,
                 onFlickPrevious = {
-                    if (currentPageIndex > 0) {
+                    if (!isContinuous && currentPageIndex > 0) {
                         viewportState.resetToFit(viewportState.fitMode)
                         currentPageIndex--
                     }
                 },
                 onFlickNext = {
-                    if (currentPageIndex < pages.lastIndex) {
+                    if (!isContinuous && currentPageIndex < pages.lastIndex) {
                         viewportState.resetToFit(viewportState.fitMode)
                         currentPageIndex++
                     }
@@ -370,6 +414,8 @@ fun TabulatorScreen(
                     selEnd = viewModel.selEnd,
                     pxPerPt = pxPerPt,
                     panOffset = panOffset,
+                    framePageSetup = if (isContinuous) continuousSetup else null,
+                    anchoredOrigin = isContinuous,
                     onCellTap = { coord, extend -> viewModel.selectCell(coord, extend || rangeSelectMode) }
                 )
             }
@@ -545,7 +591,7 @@ fun TabulatorScreen(
                         }
                     }
                 }
-                if (pages.size > 1) {
+                if (pages.size > 1 && !isContinuous) {
                     Text("Jump to Page (1 – ${pages.size})", color = Color(0xFF94A3B8), fontSize = 12.sp)
                     Row(
                         modifier = Modifier
@@ -598,6 +644,31 @@ fun TabulatorScreen(
                 Spacer(Modifier.height(16.dp))
             }
         }
+    }
+
+    aiDialogTitle?.let { title ->
+        AiResultDialog(title = title, result = aiDialogText, onDismiss = { aiDialogTitle = null })
+    }
+
+    pendingTranslateText?.let { plain ->
+        TranslateLanguagePickerDialog(
+            onPick = { target ->
+                pendingTranslateText = null
+                viewModel.statusMessage = "Translating..."
+                aiScope.launch {
+                    try {
+                        val translated = AiService.translate(plain, target.code)
+                        aiDialogTitle = "Translated to ${target.label}"
+                        aiDialogText = AiService.formatTranslation(translated)
+                    } catch (e: Throwable) {
+                        aiDialogTitle = "Translate Failed"
+                        aiDialogText = e.message ?: "Could not translate. Check that Google Play Services is available and try again."
+                    }
+                    viewModel.statusMessage = ""
+                }
+            },
+            onDismiss = { pendingTranslateText = null }
+        )
     }
 
     viewModel.errorDialogMessage?.let { err ->

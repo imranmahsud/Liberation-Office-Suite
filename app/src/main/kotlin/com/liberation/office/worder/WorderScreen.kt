@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liberation.office.core.*
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -74,6 +75,10 @@ fun WorderScreen(
     var showHeaderFooterDialog by remember { mutableStateOf(false) }
     var showStatsDialog by remember { mutableStateOf(false) }
     var showOutlineSheet by remember { mutableStateOf(false) }
+    var aiDialogTitle by remember { mutableStateOf<String?>(null) }
+    var aiDialogText by remember { mutableStateOf("") }
+    var pendingTranslateText by remember { mutableStateOf<String?>(null) }
+    val aiScope = rememberCoroutineScope()
     var activeRibbonTab by remember { mutableIntStateOf(0) }
 
     val paraText = activePara?.fullText().orEmpty()
@@ -217,8 +222,8 @@ fun WorderScreen(
                                 DropdownMenuItem(text = { Text("New A4 Portrait Document") }, onClick = {
                                     showFileMenu = false; viewModel.newBlankDocument()
                                 })
-                                DropdownMenuItem(text = { Text("Open (.docx / .doc / .rtf)") }, onClick = {
-                                    showFileMenu = false; openLauncher.launch(arrayOf("*/*"))
+                                DropdownMenuItem(text = { Text("Open (.docx / .doc / .rtf / .odt / .txt / .html / .md)") }, onClick = {
+                                    showFileMenu = false; openLauncher.launch(SupportedFormats.worderPickerMimes)
                                 })
                                 DropdownMenuItem(text = { Text("Save") }, onClick = {
                                     showFileMenu = false; viewModel.saveInPlaceOrInternal(context)
@@ -240,11 +245,22 @@ fun WorderScreen(
                                 })
                                 DropdownMenuItem(text = { Text("AI Summarize") }, onClick = {
                                     showFileMenu = false
-                                    viewModel.statusMessage = "Summarizing..."
+                                    val plain = viewModel.extractPlainText()
+                                    if (plain.isBlank()) {
+                                        viewModel.statusMessage = "Nothing to summarize"
+                                    } else {
+                                        aiDialogTitle = "Document Summary"
+                                        aiDialogText = AiService.formatSummary(AiService.summarize(plain))
+                                    }
                                 })
                                 DropdownMenuItem(text = { Text("Translate") }, onClick = {
                                     showFileMenu = false
-                                    viewModel.statusMessage = "Translating..."
+                                    val plain = viewModel.extractPlainText()
+                                    if (plain.isBlank()) {
+                                        viewModel.statusMessage = "Nothing to translate"
+                                    } else {
+                                        pendingTranslateText = plain
+                                    }
                                 })
                                 DropdownMenuItem(text = { Text("Bookmark") }, onClick = {
                                     showFileMenu = false
@@ -653,6 +669,31 @@ fun WorderScreen(
                 }
             },
             confirmButton = { Button(onClick = { showStatsDialog = false }) { Text("Close") } }
+        )
+    }
+
+    aiDialogTitle?.let { title ->
+        AiResultDialog(title = title, result = aiDialogText, onDismiss = { aiDialogTitle = null })
+    }
+
+    pendingTranslateText?.let { plain ->
+        TranslateLanguagePickerDialog(
+            onPick = { target ->
+                pendingTranslateText = null
+                viewModel.statusMessage = "Translating..."
+                aiScope.launch {
+                    try {
+                        val translated = AiService.translate(plain, target.code)
+                        aiDialogTitle = "Translated to ${target.label}"
+                        aiDialogText = AiService.formatTranslation(translated)
+                    } catch (e: Throwable) {
+                        aiDialogTitle = "Translate Failed"
+                        aiDialogText = e.message ?: "Could not translate. Check that Google Play Services is available and try again."
+                    }
+                    viewModel.statusMessage = ""
+                }
+            },
+            onDismiss = { pendingTranslateText = null }
         )
     }
 

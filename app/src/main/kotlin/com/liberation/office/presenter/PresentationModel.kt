@@ -1,6 +1,7 @@
 package com.liberation.office.presenter
 
 import com.liberation.office.core.ImageSource
+import com.liberation.office.core.MarginsPt
 import com.liberation.office.core.OoxmlPackage
 import com.liberation.office.core.PageOrientation
 import com.liberation.office.core.PageSetupSpec
@@ -100,11 +101,154 @@ data class SlideTextParagraph(
     val spaceAfterPt: Float = 0f,
     val lineSpacingMult: Float = 1.2f,
     val marginLeftPt: Float = 0f,
+    val firstLineIndentPt: Float = 0f,
+    val bulletChar: String = "•",
+    val bulletColorArgb: Int? = null,
+    val bulletSizePct: Float = 1.0f,
     val isSpacerOnly: Boolean = false,
     val allCaps: Boolean = false
 ) {
     fun fullText(): String = runs.joinToString("") { it.text }
 }
+
+data class TableBorderEdge(
+    val colorArgb: Int? = null,
+    val widthPt: Float = 0.6f,
+    val isHidden: Boolean = false
+)
+
+data class TableCellBorders(
+    val left: TableBorderEdge = TableBorderEdge(),
+    val top: TableBorderEdge = TableBorderEdge(),
+    val right: TableBorderEdge = TableBorderEdge(),
+    val bottom: TableBorderEdge = TableBorderEdge()
+)
+
+enum class ChartPlotKind {
+    BAR_HORIZONTAL,
+    BAR_VERTICAL,
+    LINE,
+    AREA,
+    PIE,
+    DOUGHNUT,
+    SCATTER,
+    RADAR
+}
+
+enum class ChartGrouping {
+    STANDARD,
+    CLUSTERED,
+    STACKED,
+    PERCENT_STACKED
+}
+
+enum class ChartLegendPos {
+    NONE,
+    TOP,
+    BOTTOM,
+    RIGHT,
+    LEFT,
+    TOP_RIGHT
+}
+
+enum class ChartDataLabelPos {
+    AUTO,
+    CENTER,
+    INSIDE_END,
+    INSIDE_BASE,
+    OUTSIDE_END
+}
+
+data class ChartDataLabelSpec(
+    val showVal: Boolean = false,
+    val showCatName: Boolean = false,
+    val showSerName: Boolean = false,
+    val showPercent: Boolean = false,
+    val numFmt: String? = null,
+    val fontSizePt: Float? = null,
+    val bold: Boolean? = null,
+    val colorArgb: Int? = null,
+    val fillColorArgb: Int? = null,
+    val strokeColorArgb: Int? = null,
+    val pos: ChartDataLabelPos = ChartDataLabelPos.AUTO,
+    val customText: String? = null,
+    val deleted: Boolean = false
+) {
+    val hasVisibleContent: Boolean
+        get() = !deleted && (customText != null || showVal || showCatName || showSerName || showPercent)
+}
+
+data class ChartSeriesSpec(
+    val name: String = "",
+    val categories: List<String> = emptyList(),
+    val values: List<Double> = emptyList(),
+    val xValues: List<Double> = emptyList(),
+    val fillColorArgb: Int = 0xFF2563EB.toInt(),
+    val hasExplicitSeriesFill: Boolean = false,
+    val strokeColorArgb: Int? = null,
+    val strokeWidthPt: Float = 1.8f,
+    val pointFillOverrides: Map<Int, Int> = emptyMap(),
+    val pointStrokeOverrides: Map<Int, Int> = emptyMap(),
+    val pointExplosionsPct: Map<Int, Float> = emptyMap(),
+    val seriesExplosionPct: Float = 0f,
+    val defaultDataLabels: ChartDataLabelSpec? = null,
+    val pointDataLabels: Map<Int, ChartDataLabelSpec> = emptyMap(),
+    val valueNumFmt: String? = null,
+    val smoothLine: Boolean = false,
+    val showMarkers: Boolean = true
+)
+
+data class ChartPlotGroupSpec(
+    val kind: ChartPlotKind,
+    val grouping: ChartGrouping = ChartGrouping.CLUSTERED,
+    val varyColors: Boolean = false,
+    val gapWidthPct: Float = 150f,
+    val overlapPct: Float = 0f,
+    val holeSizePct: Float = 50f,
+    val firstSliceAngleDeg: Float = 0f,
+    val is3D: Boolean = false,
+    val series: List<ChartSeriesSpec> = emptyList(),
+    val groupDataLabels: ChartDataLabelSpec? = null,
+    val paletteColors: List<Int> = emptyList()
+)
+
+data class ChartAxisSpec(
+    val visible: Boolean = true,
+    val reversed: Boolean = false,
+    val minVal: Double? = null,
+    val maxVal: Double? = null,
+    val majorUnit: Double? = null,
+    val position: String = "b",
+    val lineColorArgb: Int? = 0xFF888888.toInt(),
+    val lineWidthPt: Float = 0.75f,
+    val majorTickOut: Boolean = false,
+    val showMajorGridlines: Boolean = false,
+    val gridlineColorArgb: Int = 0xFFE2E8F0.toInt(),
+    val labelFontSizePt: Float = 10.5f,
+    val labelBold: Boolean = false,
+    val labelColorArgb: Int = 0xFF1E293B.toInt(),
+    val numFmt: String = "General",
+    val title: String? = null
+)
+
+data class ChartSpec(
+    val title: String? = null,
+    val titleFontSizePt: Float = 13.5f,
+    val titleBold: Boolean = true,
+    val titleColorArgb: Int = 0xFF0F172A.toInt(),
+    val backgroundFillArgb: Int? = null,
+    val borderColorArgb: Int? = null,
+    val borderWidthPt: Float = 0.75f,
+    val roundedCorners: Boolean = false,
+    val plotAreaFillArgb: Int? = null,
+    val plotAreaBorderArgb: Int? = null,
+    val legendPos: ChartLegendPos = ChartLegendPos.NONE,
+    val legendFontSizePt: Float = 10.5f,
+    val legendColorArgb: Int = 0xFF1E293B.toInt(),
+    val catAxis: ChartAxisSpec = ChartAxisSpec(),
+    val valAxis: ChartAxisSpec = ChartAxisSpec(),
+    val plotGroups: List<ChartPlotGroupSpec> = emptyList()
+)
 
 sealed class SlideElement {
     abstract val id: String
@@ -128,6 +272,8 @@ sealed class SlideElement {
         val gradientAngleDeg: Float = 90f,
         val strokeColorArgb: Int? = null,
         val strokeWidthPt: Float = 1.5f,
+        val strokeDashKind: String? = null,
+        val cornerRadiusRatio: Float? = null,
         val flipH: Boolean = false,
         val flipV: Boolean = false,
         val customGeometry: CustomGeometrySpec? = null,
@@ -232,8 +378,39 @@ sealed class SlideElement {
         val cellTextColors: List<List<Int?>> = emptyList(),
         val cellTextBold: List<List<Boolean>> = emptyList(),
         val cellAlignments: List<List<TextAlignMode>> = emptyList(),
-        val cellFontSizesPt: List<List<Float?>> = emptyList()
+        val cellFontSizesPt: List<List<Float?>> = emptyList(),
+        val cellParagraphs: List<List<List<SlideTextParagraph>>> = emptyList(),
+        val cellVerticalAnchors: List<List<TextVerticalAnchor>> = emptyList(),
+        val cellBorders: List<List<TableCellBorders>> = emptyList(),
+        val cellMarginsPt: List<List<MarginsPt>> = emptyList()
     ) : SlideElement()
+
+    data class ChartElement(
+        override val id: String = UUID.randomUUID().toString(),
+        override val xPt: Double,
+        override val yPt: Double,
+        override val widthPt: Double,
+        override val heightPt: Double,
+        override val rotationDeg: Float = 0f,
+        val chart: ChartSpec,
+        val chartPartPath: String? = null,
+        val chartRelTarget: String? = null
+    ) : SlideElement() {
+        fun plainTextSummary(): String = buildString {
+            chart.title?.takeIf { it.isNotBlank() }?.let { append(it).append('\n') }
+            for (grp in chart.plotGroups) {
+                for (ser in grp.series) {
+                    if (ser.name.isNotBlank()) append(ser.name).append(": ")
+                    val pairs = ser.values.mapIndexed { idx, v ->
+                        val cat = ser.categories.getOrNull(idx).orEmpty()
+                        val vStr = if (v == v.toLong().toDouble()) v.toLong().toString() else "%.2f".format(v)
+                        if (cat.isNotBlank()) "$cat=$vStr" else vStr
+                    }
+                    if (pairs.isNotEmpty()) append(pairs.joinToString(", ")).append('\n')
+                }
+            }
+        }.trim()
+    }
 }
 
 data class ThemePalette(

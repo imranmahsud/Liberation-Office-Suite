@@ -33,6 +33,7 @@ class PresenterFullCorpusReadOnlyAuditTest {
         var totalShapes = 0
         var totalImages = 0
         var totalTables = 0
+        var totalCharts = 0
 
         for (file in files) {
             val origLen = file.length()
@@ -52,6 +53,7 @@ class PresenterFullCorpusReadOnlyAuditTest {
                 var shapes = 0
                 var images = 0
                 var tables = 0
+                var charts = 0
                 for (s in deck.slides) {
                     for (el in s.elements) {
                         assertTrue("${file.name}: NaN coordinate", !el.xPt.isNaN() && !el.yPt.isNaN() && !el.widthPt.isNaN() && !el.heightPt.isNaN())
@@ -59,19 +61,21 @@ class PresenterFullCorpusReadOnlyAuditTest {
                             is SlideElement.ShapeElement -> shapes++
                             is SlideElement.ImageElement -> images++
                             is SlideElement.TableElement -> tables++
+                            is SlideElement.ChartElement -> charts++
                         }
                     }
                 }
-                val totalEl = shapes + images + tables
+                val totalEl = shapes + images + tables + charts
                 totalSlides += deck.slides.size
                 totalShapes += shapes
                 totalImages += images
                 totalTables += tables
+                totalCharts += charts
 
                 if (totalEl == 0) {
                     failures.add("${file.name}: ${deck.slides.size} slides but 0 elements")
                 } else {
-                    println("  [OK ${file.extension.lowercase()}] ${file.name}: ${deck.slides.size} slides | S=$shapes I=$images T=$tables | ${deck.slideSetup.widthPt.toInt()}x${deck.slideSetup.heightPt.toInt()}pt")
+                    println("  [OK ${file.extension.lowercase()}] ${file.name}: ${deck.slides.size} slides | S=$shapes I=$images T=$tables C=$charts | ${deck.slideSetup.widthPt.toInt()}x${deck.slideSetup.heightPt.toInt()}pt")
                 }
             } catch (t: Throwable) {
                 failures.add("${file.name}: ${t::class.java.simpleName}: ${t.message}")
@@ -81,7 +85,7 @@ class PresenterFullCorpusReadOnlyAuditTest {
             }
         }
 
-        println("=== Summary: ${files.size} files | $totalSlides slides | S=$totalShapes I=$totalImages T=$totalTables | Failures=${failures.size} ===")
+        println("=== Summary: ${files.size} files | $totalSlides slides | S=$totalShapes I=$totalImages T=$totalTables C=$totalCharts | Failures=${failures.size} ===")
         if (failures.isNotEmpty()) {
             println("FAILURES:\n" + failures.joinToString("\n"))
         }

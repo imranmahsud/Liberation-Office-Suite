@@ -218,7 +218,7 @@ class PresenterTitlePageVisualAuditTest {
         assertTrue("Title-page visual audit failed (${failures.size}):\n${failures.joinToString("\n")}", failures.isEmpty())
     }
 
-    private object JvmAwt {
+    internal object JvmAwt {
         val cBufferedImage: Class<*> = Class.forName("java.awt.image.BufferedImage")
         val cRenderedImage: Class<*> = Class.forName("java.awt.image.RenderedImage")
         val cImageIO: Class<*> = Class.forName("javax.imageio.ImageIO")
@@ -248,6 +248,24 @@ class PresenterTitlePageVisualAuditTest {
         private val ctorColor = cColor.getConstructor(Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
         private val ctorFont = cFont.getConstructor(String::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
         private val ctorBasicStroke = cBasicStroke.getConstructor(Float::class.javaPrimitiveType)
+        private val ctorDashedStroke = cBasicStroke.getConstructor(
+            Float::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType,
+            FloatArray::class.java,
+            Float::class.javaPrimitiveType
+        )
+        private val cArc2DFloat: Class<*> = Class.forName("java.awt.geom.Arc2D\$Float")
+        private val ctorArc = cArc2DFloat.getConstructor(
+            Float::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType
+        )
         private val ctorRect = cRect2DFloat.getConstructor(Float::class.javaPrimitiveType, Float::class.javaPrimitiveType, Float::class.javaPrimitiveType, Float::class.javaPrimitiveType)
         private val ctorRoundRect = cRoundRect2DFloat.getConstructor(Float::class.javaPrimitiveType, Float::class.javaPrimitiveType, Float::class.javaPrimitiveType, Float::class.javaPrimitiveType, Float::class.javaPrimitiveType, Float::class.javaPrimitiveType)
         private val ctorEllipse = cEllipse2DFloat.getConstructor(Float::class.javaPrimitiveType, Float::class.javaPrimitiveType, Float::class.javaPrimitiveType, Float::class.javaPrimitiveType)
@@ -332,8 +350,10 @@ class PresenterTitlePageVisualAuditTest {
         fun color(argb: Int): Any = ctorColor.newInstance(argb, true)
         fun white(): Any = colorWhite
         fun rect(x: Float, y: Float, w: Float, h: Float): Any = ctorRect.newInstance(x, y, w, h)
-        fun roundRect(x: Float, y: Float, w: Float, h: Float, r: Float): Any = ctorRoundRect.newInstance(x, y, w, h, r, r)
+        fun roundRect(x: Float, y: Float, w: Float, h: Float, r: Float): Any = ctorRoundRect.newInstance(x, y, w, h, r * 2f, r * 2f)
         fun ellipse(x: Float, y: Float, w: Float, h: Float): Any = ctorEllipse.newInstance(x, y, w, h)
+        fun pieArc(x: Float, y: Float, w: Float, h: Float, startDegAwt: Float, extentDegAwt: Float): Any =
+            ctorArc.newInstance(x, y, w, h, startDegAwt, extentDegAwt, 2) // Arc2D.PIE = 2
         fun newPath(): Any = ctorPath.newInstance()
         fun moveTo(p: Any, x: Float, y: Float) { mMoveTo.invoke(p, x, y) }
         fun lineTo(p: Any, x: Float, y: Float) { mLineTo.invoke(p, x, y) }
@@ -361,7 +381,21 @@ class PresenterTitlePageVisualAuditTest {
         fun setColor(g: Any, c: Any) { mSetColor.invoke(g, c) }
         fun setPaint(g: Any, p: Any) { mSetPaint.invoke(g, p) }
         fun getPaint(g: Any): Any = mGetPaint.invoke(g)
-        fun setStroke(g: Any, width: Float) { mSetStroke.invoke(g, ctorBasicStroke.newInstance(width)) }
+        fun setStroke(g: Any, width: Float, dashKind: String? = null) {
+            val d = dashKind?.lowercase()
+            if (d != null && d != "solid") {
+                val u = width.coerceAtLeast(1f)
+                val arr = when (d) {
+                    "dot", "sysdot" -> floatArrayOf(u * 1.4f, u * 2.2f)
+                    "dash", "sysdash" -> floatArrayOf(u * 4.2f, u * 2.8f)
+                    "lgdash" -> floatArrayOf(u * 7.5f, u * 3.2f)
+                    else -> floatArrayOf(u * 4.2f, u * 2.8f)
+                }
+                mSetStroke.invoke(g, ctorDashedStroke.newInstance(width, 0, 0, 10f, arr, 0f))
+            } else {
+                mSetStroke.invoke(g, ctorBasicStroke.newInstance(width))
+            }
+        }
         fun getComposite(g: Any): Any = mGetComposite.invoke(g)
         fun setComposite(g: Any, comp: Any) { mSetComposite.invoke(g, comp) }
         fun alphaComposite(alpha: Float): Any = mAlphaGetInstance.invoke(null, srcOverConst, alpha)
@@ -396,10 +430,10 @@ class PresenterTitlePageVisualAuditTest {
         }
     }
 
-    private data class RenderedContrast(val snippet: String, val ratio: Double, val textArgb: Int, val bgRgb: Int)
-    private data class RenderResult(val image: Any, val contrastAudits: List<RenderedContrast>)
+    internal data class RenderedContrast(val snippet: String, val ratio: Double, val textArgb: Int, val bgRgb: Int)
+    internal data class RenderResult(val image: Any, val contrastAudits: List<RenderedContrast>)
 
-    private object JvmSlideRenderer {
+    internal object JvmSlideRenderer {
 
         fun render(slide: SlideModel, setup: PageSetupSpec, widthPx: Int = 1280): RenderResult {
             val wPt = setup.widthPt.toFloat().coerceAtLeast(1f)
@@ -543,18 +577,18 @@ class PresenterTitlePageVisualAuditTest {
                         }
                         if (strokeColor != null) {
                             JvmAwt.setColor(g, strokeColor)
-                            JvmAwt.setStroke(g, el.strokeWidthPt.coerceAtLeast(0.5f))
+                            JvmAwt.setStroke(g, el.strokeWidthPt.coerceAtLeast(0.5f), el.strokeDashKind)
                             JvmAwt.draw(g, path)
                         }
                     } else {
-                        val awtShape = buildPresetShape(el.shapeKind, x, y, w, h, el.flipH, el.flipV)
+                        val awtShape = buildPresetShape(el.shapeKind, x, y, w, h, el.flipH, el.flipV, el.cornerRadiusRatio)
                         if (fillPaint != null && el.shapeKind != ShapeKind.LINE && el.shapeKind != ShapeKind.STRAIGHT_CONNECTOR && el.shapeKind != ShapeKind.ARC) {
                             JvmAwt.setPaint(g, fillPaint)
                             JvmAwt.fill(g, awtShape)
                         }
                         if (strokeColor != null) {
                             JvmAwt.setColor(g, strokeColor)
-                            JvmAwt.setStroke(g, el.strokeWidthPt.coerceAtLeast(0.5f))
+                            JvmAwt.setStroke(g, el.strokeWidthPt.coerceAtLeast(0.5f), el.strokeDashKind)
                             JvmAwt.draw(g, awtShape)
                         }
                     }
@@ -593,32 +627,44 @@ class PresenterTitlePageVisualAuditTest {
                                 val rect = JvmAwt.rect(cx, cy, mw, mh)
                                 JvmAwt.setColor(g, JvmAwt.color(bgArgb))
                                 JvmAwt.fill(g, rect)
-                                JvmAwt.setColor(g, JvmAwt.color(0xFF94A3B8.toInt()))
-                                JvmAwt.setStroke(g, 0.8f)
-                                JvmAwt.draw(g, rect)
+                                val bdr = el.cellBorders.getOrNull(r)?.getOrNull(c)
+                                val bdrClr = bdr?.top?.colorArgb ?: bdr?.left?.colorArgb ?: 0xFFD9D3B8.toInt()
+                                val bdrW = bdr?.top?.widthPt ?: 0.55f
+                                if (bdr?.top?.isHidden != true) {
+                                    JvmAwt.setColor(g, JvmAwt.color(bdrClr))
+                                    JvmAwt.setStroke(g, bdrW)
+                                    JvmAwt.draw(g, rect)
+                                }
 
                                 val isDarkBg = luminance(bgArgb) < 0.25
-                                val txtClr = el.cellTextColors.getOrNull(r)?.getOrNull(c) ?: if (isDarkBg) 0xFFFFFFFF.toInt() else 0xFF0F172A.toInt()
+                                val txtClr = el.cellTextColors.getOrNull(r)?.getOrNull(c) ?: if (isDarkBg) 0xFFFFFFFF.toInt() else 0xFF1E293B.toInt()
                                 val txtBold = el.cellTextBold.getOrNull(r)?.getOrNull(c) ?: (r == 0)
                                 val txtSz = (el.cellFontSizesPt.getOrNull(r)?.getOrNull(c) ?: 10.5f).coerceIn(6f, 24f)
-                                val font = JvmAwt.font("SansSerif", txtBold, false, false, txtSz)
-                                JvmAwt.setColor(g, JvmAwt.color(txtClr))
-                                JvmAwt.setFont(g, font)
-                                val oldClip = JvmAwt.getClip(g)
-                                JvmAwt.clip(g, JvmAwt.rect(cx + 2f, cy + 2f, (mw - 4f).coerceAtLeast(1f), (mh - 4f).coerceAtLeast(1f)))
-                                val txt = el.rows.getOrNull(r)?.getOrNull(c).orEmpty()
-                                val fm = JvmAwt.fontMetrics(g, font)
-                                var ty = cy + JvmAwt.fmAscent(fm) + 2f
-                                for (line in txt.split('\n')) {
-                                    if (ty > cy + mh) break
-                                    JvmAwt.drawString(g, line, cx + 4f, ty)
-                                    ty += JvmAwt.fmHeight(fm)
-                                }
-                                JvmAwt.setClip(g, oldClip)
+                                val align = el.cellAlignments.getOrNull(r)?.getOrNull(c) ?: TextAlignMode.LEFT
+                                val vAnchor = el.cellVerticalAnchors.getOrNull(r)?.getOrNull(c) ?: TextVerticalAnchor.MIDDLE
+                                val paras = el.cellParagraphs.getOrNull(r)?.getOrNull(c)?.takeIf { it.isNotEmpty() }
+                                    ?: listOf(SlideTextParagraph(listOf(TextRunSpec(el.rows.getOrNull(r)?.getOrNull(c).orEmpty(), fontSizePt = txtSz, bold = txtBold, colorArgb = txtClr)), alignment = align))
+                                val cellShape = SlideElement.ShapeElement(
+                                    xPt = cx.toDouble(),
+                                    yPt = cy.toDouble(),
+                                    widthPt = mw.toDouble(),
+                                    heightPt = mh.toDouble(),
+                                    paragraphs = paras,
+                                    verticalAnchor = vAnchor,
+                                    autoFitFont = true,
+                                    insetLeftPt = 5f,
+                                    insetRightPt = 5f,
+                                    insetTopPt = 2f,
+                                    insetBottomPt = 2f
+                                )
+                                drawShapeText(g, canvasImg, scale, cellShape, cx, cy, mw, mh, setup, mutableListOf())
                             }
                             cx += cw
                         }
                     }
+                }
+                is SlideElement.ChartElement -> {
+                    drawJvmChart(g, el.chart, x, y, w, h)
                 }
             }
             JvmAwt.setTransform(g, oldTx)
@@ -663,14 +709,17 @@ class PresenterTitlePageVisualAuditTest {
             w: Float,
             h: Float,
             flipH: Boolean,
-            flipV: Boolean
+            flipV: Boolean,
+            cornerRadiusRatio: Float? = null
         ): Any {
             val p = JvmAwt.newPath()
             when (kind) {
                 ShapeKind.RECTANGLE, ShapeKind.TEXT_BOX, ShapeKind.CALLOUT_RECT, ShapeKind.FLOW_PROCESS ->
                     return JvmAwt.rect(x, y, w, h)
-                ShapeKind.ROUNDED_RECT, ShapeKind.ROUND_2_RECT ->
-                    return JvmAwt.roundRect(x, y, w, h, 14f)
+                ShapeKind.ROUNDED_RECT, ShapeKind.ROUND_2_RECT -> {
+                    val r = if (cornerRadiusRatio != null) minOf(w, h) * cornerRadiusRatio.coerceIn(0f, 0.5f) else (minOf(w, h) * 0.16667f).coerceAtMost(14f)
+                    return JvmAwt.roundRect(x, y, w, h, r)
+                }
                 ShapeKind.SNIP_RECT, ShapeKind.SNIP_2_RECT -> {
                     val c = minOf(w, h) * 0.2f
                     JvmAwt.moveTo(p, x + c, y)
@@ -768,8 +817,219 @@ class PresenterTitlePageVisualAuditTest {
             val totalWidth: Float,
             val heightPt: Float,
             val ascentPt: Float,
-            val alignment: TextAlignMode
+            val alignment: TextAlignMode,
+            val leftIndentPt: Float = 0f,
+            val bulletText: String? = null,
+            val bulletRun: TextRunSpec? = null,
+            val bulletXOffPt: Float = 0f,
+            val spaceBeforePt: Float = 0f,
+            val spaceAfterPt: Float = 0f
         )
+
+        private fun drawJvmChart(g: Any, chart: ChartSpec, x: Float, y: Float, w: Float, h: Float) {
+            val oldClip = JvmAwt.getClip(g)
+            JvmAwt.clip(g, JvmAwt.rect(x, y, w, h))
+            if (chart.backgroundFillArgb != null) {
+                JvmAwt.setColor(g, JvmAwt.color(chart.backgroundFillArgb))
+                JvmAwt.fill(g, JvmAwt.rect(x, y, w, h))
+            }
+            val groups = chart.plotGroups.filter { grp -> grp.series.any { it.values.isNotEmpty() } }
+            if (groups.isEmpty()) {
+                JvmAwt.setClip(g, oldClip)
+                return
+            }
+            var cLeft = x + 4f
+            var cTop = y + 4f
+            val cRight = x + w - 4f
+            var cBottom = y + h - 4f
+
+            if (!chart.title.isNullOrBlank()) {
+                val tf = JvmAwt.font("SansSerif", chart.titleBold, false, false, chart.titleFontSizePt)
+                JvmAwt.setFont(g, tf)
+                val fm = JvmAwt.fontMetrics(g, tf)
+                val tw = JvmAwt.stringWidth(fm, chart.title)
+                JvmAwt.setColor(g, JvmAwt.color(chart.titleColorArgb))
+                JvmAwt.drawString(g, chart.title, (cLeft + cRight - tw) * 0.5f, cTop + chart.titleFontSizePt)
+                cTop += chart.titleFontSizePt * 1.35f
+            }
+
+            val first = groups.first()
+            if (chart.legendPos == ChartLegendPos.TOP || chart.legendPos == ChartLegendPos.BOTTOM) {
+                val entries = first.series.map { (it.name.ifBlank { "Series" }) to it.fillColorArgb }
+                val lf = JvmAwt.font("SansSerif", false, false, false, chart.legendFontSizePt)
+                JvmAwt.setFont(g, lf)
+                val lfm = JvmAwt.fontMetrics(g, lf)
+                val sw = chart.legendFontSizePt * 0.68f
+                val gap = 13f
+                val totalW = entries.sumOf { (sw + 4.5f + JvmAwt.stringWidth(lfm, it.first)).toDouble() }.toFloat() + gap * (entries.size - 1).coerceAtLeast(0)
+                var lx = cLeft + ((cRight - cLeft - totalW).coerceAtLeast(0f)) * 0.5f
+                val ly = if (chart.legendPos == ChartLegendPos.TOP) cTop + chart.legendFontSizePt else cBottom - 3f
+                for ((lbl, clr) in entries) {
+                    JvmAwt.setColor(g, JvmAwt.color(clr))
+                    JvmAwt.fill(g, JvmAwt.rect(lx, ly - sw * 0.88f, sw, sw))
+                    JvmAwt.setColor(g, JvmAwt.color(chart.legendColorArgb))
+                    JvmAwt.drawString(g, lbl, lx + sw + 4.5f, ly)
+                    lx += sw + 4.5f + JvmAwt.stringWidth(lfm, lbl) + gap
+                }
+                if (chart.legendPos == ChartLegendPos.TOP) cTop += chart.legendFontSizePt * 1.45f + 4f
+                else cBottom -= chart.legendFontSizePt * 1.45f + 4f
+            }
+
+            when (first.kind) {
+                ChartPlotKind.BAR_HORIZONTAL -> {
+                    val serList = first.series
+                    val catCount = serList.maxOf { max(it.values.size, it.categories.size) }
+                    if (catCount > 0) {
+                        val cats = List(catCount) { idx -> serList.firstNotNullOfOrNull { it.categories.getOrNull(idx)?.takeIf { s -> s.isNotBlank() } } ?: "${idx + 1}" }
+                        val ordered = if (chart.catAxis.reversed) (0 until catCount).toList() else (catCount - 1 downTo 0).toList()
+                        val cf = JvmAwt.font("SansSerif", chart.catAxis.labelBold, false, false, chart.catAxis.labelFontSizePt)
+                        JvmAwt.setFont(g, cf)
+                        val cfm = JvmAwt.fontMetrics(g, cf)
+                        val widestCat = cats.maxOfOrNull { JvmAwt.stringWidth(cfm, it) } ?: 0f
+                        val catColW = if (chart.catAxis.visible) (widestCat + 6f).coerceIn(24f, (cRight - cLeft) * 0.45f) else 0f
+                        val pLeft = cLeft + catColW + (if (chart.catAxis.majorTickOut) 4.5f else 2f)
+                        val pTop = cTop + 3f
+                        val pBottom = cBottom - 3f
+                        val pH = (pBottom - pTop).coerceAtLeast(16f)
+                        val isStack = first.grouping == ChartGrouping.STACKED || first.grouping == ChartGrouping.PERCENT_STACKED
+                        var dMax = 0.0
+                        for (ci in 0 until catCount) {
+                            val s = if (isStack) serList.sumOf { max(0.0, it.values.getOrNull(ci) ?: 0.0) } else serList.maxOf { it.values.getOrNull(ci) ?: 0.0 }
+                            dMax = max(dMax, s)
+                        }
+                        val axMax = (chart.valAxis.maxVal ?: dMax).coerceAtLeast(1.0)
+                        val rightPad = if (!isStack && chart.valAxis.maxVal == null) 26f else 12f
+                        val pRight = (cRight - rightPad).coerceAtLeast(pLeft + 24f)
+                        val pW = pRight - pLeft
+                        val slotH = pH / catCount
+                        val barH = (slotH / (1f + (first.gapWidthPct / 100f).coerceIn(0.15f, 4f))).coerceIn(3f, slotH * 0.86f)
+
+                        ordered.forEachIndexed { slot, ci ->
+                            val cy = pTop + (slot + 0.5f) * slotH
+                            if (chart.catAxis.visible) {
+                                JvmAwt.setFont(g, cf)
+                                JvmAwt.setColor(g, JvmAwt.color(chart.catAxis.labelColorArgb))
+                                val cw = JvmAwt.stringWidth(cfm, cats[ci])
+                                JvmAwt.drawString(g, cats[ci], pLeft - 5f - cw, cy + chart.catAxis.labelFontSizePt * 0.34f)
+                            }
+                            if (isStack) {
+                                var acc = 0.0
+                                for (s in serList) {
+                                    val rv = s.values.getOrNull(ci) ?: 0.0
+                                    val x0 = pLeft + ((acc / axMax).toFloat().coerceIn(0f, 1f)) * pW
+                                    acc += max(0.0, rv)
+                                    val x1 = pLeft + ((acc / axMax).toFloat().coerceIn(0f, 1f)) * pW
+                                    val clr = s.pointFillOverrides[ci] ?: s.fillColorArgb
+                                    if (x1 - x0 >= 0.4f) {
+                                        JvmAwt.setColor(g, JvmAwt.color(clr))
+                                        JvmAwt.fill(g, JvmAwt.rect(x0, cy - barH * 0.5f, x1 - x0, barH))
+                                    }
+                                    val dl = s.pointDataLabels[ci] ?: s.defaultDataLabels ?: first.groupDataLabels
+                                    if (dl != null && dl.hasVisibleContent) {
+                                        val txt = OoxmlChartParser.formatChartNumber(rv, dl.numFmt)
+                                        if (txt.isNotEmpty()) {
+                                            val sz = (dl.fontSizePt ?: 10f).coerceIn(6.5f, 13f)
+                                            val df = JvmAwt.font("SansSerif", dl.bold ?: false, false, false, sz)
+                                            val dfm = JvmAwt.fontMetrics(g, df)
+                                            val tw = JvmAwt.stringWidth(dfm, txt)
+                                            if (x1 - x0 >= tw * 0.7f) {
+                                                JvmAwt.setFont(g, df)
+                                                JvmAwt.setColor(g, JvmAwt.color(dl.colorArgb ?: 0xFFFFFFFF.toInt()))
+                                                JvmAwt.drawString(g, txt, (x0 + x1 - tw) * 0.5f, cy + sz * 0.35f)
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                val singleH = barH / serList.size.coerceAtLeast(1)
+                                serList.forEachIndexed { si, s ->
+                                    val rv = s.values.getOrNull(ci) ?: 0.0
+                                    val bTop = cy - barH * 0.5f + si * singleH
+                                    val x1 = pLeft + ((rv / axMax).toFloat().coerceIn(0f, 1f)) * pW
+                                    val clr = s.pointFillOverrides[ci] ?: s.fillColorArgb
+                                    if (x1 - pLeft >= 0.5f) {
+                                        JvmAwt.setColor(g, JvmAwt.color(clr))
+                                        JvmAwt.fill(g, JvmAwt.rect(pLeft, bTop, x1 - pLeft, singleH))
+                                    }
+                                    val dl = s.pointDataLabels[ci] ?: s.defaultDataLabels ?: first.groupDataLabels
+                                    if (dl != null && dl.hasVisibleContent) {
+                                        val txt = OoxmlChartParser.formatChartNumber(rv, dl.numFmt)
+                                        if (txt.isNotEmpty()) {
+                                            val sz = (dl.fontSizePt ?: 10.5f).coerceIn(6.5f, 13f)
+                                            val df = JvmAwt.font("SansSerif", dl.bold ?: false, false, false, sz)
+                                            JvmAwt.setFont(g, df)
+                                            JvmAwt.setColor(g, JvmAwt.color(dl.colorArgb ?: chart.catAxis.labelColorArgb))
+                                            JvmAwt.drawString(g, txt, x1 + 4.5f, bTop + singleH * 0.5f + sz * 0.35f)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (chart.catAxis.visible && chart.catAxis.lineColorArgb != null) {
+                            JvmAwt.setColor(g, JvmAwt.color(chart.catAxis.lineColorArgb))
+                            JvmAwt.setStroke(g, chart.catAxis.lineWidthPt.coerceAtLeast(0.75f))
+                            val sp = JvmAwt.newPath()
+                            JvmAwt.moveTo(sp, pLeft, pTop); JvmAwt.lineTo(sp, pLeft, pBottom)
+                            if (chart.catAxis.majorTickOut) {
+                                for (i in 0..catCount) {
+                                    val ty = pTop + i * slotH
+                                    JvmAwt.moveTo(sp, pLeft - 3.5f, ty); JvmAwt.lineTo(sp, pLeft, ty)
+                                }
+                            }
+                            JvmAwt.draw(g, sp)
+                        }
+                    }
+                }
+                ChartPlotKind.PIE, ChartPlotKind.DOUGHNUT -> {
+                    val ser = first.series.firstOrNull()
+                    val tot = ser?.values?.sumOf { abs(it) } ?: 0.0
+                    if (ser != null && tot > 0.0) {
+                        val r = min(cRight - cLeft, cBottom - cTop) * 0.38f
+                        val cx = (cLeft + cRight) * 0.5f
+                        val cy = (cTop + cBottom) * 0.5f
+                        var awtStart = 90f - first.firstSliceAngleDeg
+                        for (i in ser.values.indices) {
+                            val sweep = ((abs(ser.values[i]) / tot) * 360.0).toFloat()
+                            val clr = ser.pointFillOverrides[i] ?: first.paletteColors.getOrElse(i % first.paletteColors.size.coerceAtLeast(1)) { ser.fillColorArgb }
+                            JvmAwt.setColor(g, JvmAwt.color(clr))
+                            JvmAwt.fill(g, JvmAwt.pieArc(cx - r, cy - r, r * 2f, r * 2f, awtStart, -sweep))
+                            awtStart -= sweep
+                        }
+                        if (first.kind == ChartPlotKind.DOUGHNUT) {
+                            val hr = r * (first.holeSizePct / 100f).coerceIn(0.2f, 0.85f)
+                            JvmAwt.setColor(g, JvmAwt.white())
+                            JvmAwt.fill(g, JvmAwt.ellipse(cx - hr, cy - hr, hr * 2f, hr * 2f))
+                        }
+                    }
+                }
+                else -> {
+                    val serList = first.series
+                    val catCount = serList.maxOfOrNull { it.values.size } ?: 0
+                    if (catCount > 0) {
+                        val pLeft = cLeft + 24f
+                        val pRight = cRight - 6f
+                        val pTop = cTop + 8f
+                        val pBottom = cBottom - 20f
+                        val pW = (pRight - pLeft).coerceAtLeast(16f)
+                        val pH = (pBottom - pTop).coerceAtLeast(16f)
+                        val dMax = serList.flatMap { it.values }.maxOrNull()?.coerceAtLeast(1.0) ?: 1.0
+                        val slotW = pW / catCount
+                        val clusterW = (slotW * 0.62f).coerceAtLeast(3f)
+                        for (ci in 0 until catCount) {
+                            val sw = clusterW / serList.size.coerceAtLeast(1)
+                            val cl = pLeft + (ci + 0.5f) * slotW - clusterW * 0.5f
+                            serList.forEachIndexed { si, s ->
+                                val rv = s.values.getOrNull(ci) ?: 0.0
+                                val bh = ((rv / dMax).toFloat().coerceIn(0f, 1f)) * pH
+                                JvmAwt.setColor(g, JvmAwt.color(s.pointFillOverrides[ci] ?: s.fillColorArgb))
+                                JvmAwt.fill(g, JvmAwt.rect(cl + si * sw, pBottom - bh, sw, bh))
+                            }
+                        }
+                    }
+                }
+            }
+            JvmAwt.setClip(g, oldClip)
+        }
 
         private fun awtFont(run: TextRunSpec, scale: Float): Any {
             val family = when {
@@ -799,29 +1059,61 @@ class PresenterTitlePageVisualAuditTest {
 
             fun layout(scale: Float): List<WLine> {
                 val lines = mutableListOf<WLine>()
-                for (p in el.paragraphs) {
+                val lastIdx = el.paragraphs.lastIndex
+                el.paragraphs.forEachIndexed { pIdx, p ->
+                    val spBef = if (pIdx > 0) p.spaceBeforePt * scale else 0f
+                    val spAft = if (pIdx < lastIdx) p.spaceAfterPt * scale else 0f
                     if (p.isSpacerOnly) {
                         val spSz = (p.runs.firstOrNull()?.fontSizePt ?: 14f) * scale
-                        lines.add(WLine(emptyList(), 0f, spSz * 0.9f, spSz * 0.7f, p.alignment))
-                        continue
+                        lines.add(WLine(emptyList(), 0f, spSz * 0.9f, spSz * 0.7f, p.alignment, spaceBeforePt = spBef, spaceAfterPt = spAft))
+                        return@forEachIndexed
                     }
-                    val bulletPrefix = if (p.bulleted) "• " else ""
-                    val runs = if (bulletPrefix.isNotEmpty() && p.runs.isNotEmpty()) {
-                        listOf(p.runs.first().copy(text = bulletPrefix + p.runs.first().text)) + p.runs.drop(1)
-                    } else p.runs
+                    val firstRun = p.runs.firstOrNull() ?: TextRunSpec("")
+                    val bulletRun = if (p.bulleted) firstRun.copy(
+                        text = p.bulletChar,
+                        fontSizePt = firstRun.fontSizePt * p.bulletSizePct,
+                        colorArgb = p.bulletColorArgb ?: firstRun.colorArgb
+                    ) else null
+                    val bulletAdv = if (bulletRun != null) {
+                        val bfm = JvmAwt.fontMetrics(g, awtFont(bulletRun, scale))
+                        JvmAwt.stringWidth(bfm, "${p.bulletChar} ")
+                    } else 0f
+                    val rawMarL = (p.marginLeftPt * scale).coerceIn(0f, availW * 0.45f)
+                    val rawFirst = (p.marginLeftPt + p.firstLineIndentPt) * scale
+                    val bOff = if (p.bulleted) rawFirst.coerceAtLeast(0f) else 0f
+                    val firstIndent = if (p.bulleted) max(rawMarL, bOff + bulletAdv) else rawFirst.coerceAtLeast(0f)
+                    val contIndent = if (p.bulleted) max(rawMarL, bOff + bulletAdv) else rawMarL
 
+                    val pLines = mutableListOf<WLine>()
                     val cur = mutableListOf<WSpan>()
                     var curW = 0f
 
+                    fun curIndent(): Float = if (pLines.isEmpty()) firstIndent else contIndent
+                    fun curAvail(): Float = (availW - curIndent()).coerceAtLeast(12f)
+
                     fun flush() {
-                        val maxH = cur.maxOfOrNull { it.run.fontSizePt * scale * 1.22f } ?: 14f * scale
-                        val maxAsc = cur.maxOfOrNull { it.run.fontSizePt * scale * 0.92f } ?: 11f * scale
-                        lines.add(WLine(cur.toList(), curW, maxH, maxAsc, p.alignment))
+                        val maxH = cur.maxOfOrNull { it.run.fontSizePt * scale * 1.18f } ?: 14f * scale
+                        val maxAsc = cur.maxOfOrNull { it.run.fontSizePt * scale * 0.88f } ?: 11f * scale
+                        val isFirst = pLines.isEmpty()
+                        pLines.add(
+                            WLine(
+                                spans = cur.toList(),
+                                totalWidth = curW,
+                                heightPt = maxH,
+                                ascentPt = maxAsc,
+                                alignment = p.alignment,
+                                leftIndentPt = if (isFirst) firstIndent else contIndent,
+                                bulletText = if (isFirst && p.bulleted) p.bulletChar else null,
+                                bulletRun = if (isFirst) bulletRun else null,
+                                bulletXOffPt = bOff,
+                                spaceBeforePt = if (isFirst) spBef else 0f
+                            )
+                        )
                         cur.clear()
                         curW = 0f
                     }
 
-                    for (run in runs) {
+                    for (run in p.runs) {
                         val fm = JvmAwt.fontMetrics(g, awtFont(run, scale))
                         run.text.split('\n').forEachIndexed { li, sub ->
                             if (li > 0) flush()
@@ -833,16 +1125,16 @@ class PresenterTitlePageVisualAuditTest {
                                 for (part in sub.split(Regex("(?<= )"))) {
                                     if (part.isEmpty()) continue
                                     val pw = JvmAwt.stringWidth(fm, part)
-                                    if (cur.isNotEmpty() && curW + pw > availW && part.trim().isNotEmpty()) flush()
-                                    if (pw > availW && part.trim().length > 1) {
+                                    if (cur.isNotEmpty() && curW + pw > curAvail() && part.trim().isNotEmpty()) flush()
+                                    if (pw > curAvail() && part.trim().length > 1) {
                                         var off = 0
                                         while (off < part.length) {
                                             var end = off + 1
-                                            while (end <= part.length && JvmAwt.stringWidth(fm, part.substring(off, end)) <= availW) end++
+                                            while (end <= part.length && JvmAwt.stringWidth(fm, part.substring(off, end)) <= curAvail()) end++
                                             val fitEnd = (end - 1).coerceAtLeast(off + 1)
                                             val slice = part.substring(off, fitEnd)
                                             val sw = JvmAwt.stringWidth(fm, slice)
-                                            if (cur.isNotEmpty() && curW + sw > availW) flush()
+                                            if (cur.isNotEmpty() && curW + sw > curAvail()) flush()
                                             cur.add(WSpan(slice, run, sw))
                                             curW += sw
                                             off = fitEnd
@@ -856,20 +1148,39 @@ class PresenterTitlePageVisualAuditTest {
                         }
                     }
                     flush()
+                    if (pLines.isNotEmpty() && spAft > 0f) {
+                        pLines[pLines.lastIndex] = pLines.last().copy(spaceAfterPt = spAft)
+                    }
+                    lines.addAll(pLines)
                 }
                 return lines
             }
 
+            fun totalBlockH(ls: List<WLine>): Float = ls.sumOf { (it.spaceBeforePt + it.heightPt + it.spaceAfterPt).toDouble() }.toFloat()
+
             var scale = el.fontScalePct.coerceIn(0.4f, 1.0f)
             var wrapped = layout(scale)
-            var totalH = wrapped.sumOf { it.heightPt.toDouble() }.toFloat()
+            var totalH = totalBlockH(wrapped)
+            val maxBaseFontPt = el.paragraphs.flatMap { it.runs }.maxOfOrNull { it.fontSizePt } ?: 14f
+            if (!el.expandShapeToFitText && availH >= maxBaseFontPt * 1.05f && wrapped.size >= 2 && totalH > availH * 1.04f) {
+                for (cand in floatArrayOf(0.94f, 0.90f, 0.86f, 0.82f, 0.78f)) {
+                    val trial = layout(el.fontScalePct.coerceIn(0.4f, 1.0f) * cand)
+                    val trialH = totalBlockH(trial)
+                    if (trialH <= availH * 1.03f) {
+                        scale = el.fontScalePct.coerceIn(0.4f, 1.0f) * cand
+                        wrapped = trial
+                        totalH = trialH
+                        break
+                    }
+                }
+            }
             val allowShrink = !el.expandShapeToFitText && !el.isTextBox && (el.autoFitFont || totalH > availH * 1.15f)
             if (allowShrink && totalH > availH) {
                 var attempts = 0
                 while (totalH > availH && scale > 0.5f && attempts < 5) {
                     scale = (scale * (availH / totalH).coerceIn(0.7f, 0.95f)).coerceAtLeast(0.5f)
                     wrapped = layout(scale)
-                    totalH = wrapped.sumOf { it.heightPt.toDouble() }.toFloat()
+                    totalH = totalBlockH(wrapped)
                     attempts++
                 }
             }
@@ -923,19 +1234,26 @@ class PresenterTitlePageVisualAuditTest {
             JvmAwt.clip(g, clipRect)
 
             for (line in wrapped) {
+                curY += line.spaceBeforePt
+                val baseY = curY + line.ascentPt
+                if (line.bulletText != null && line.bulletRun != null) {
+                    JvmAwt.setColor(g, JvmAwt.color(line.bulletRun.colorArgb))
+                    JvmAwt.setFont(g, awtFont(line.bulletRun, scale))
+                    JvmAwt.drawString(g, line.bulletText, x + el.insetLeftPt + line.bulletXOffPt, baseY)
+                }
+                val lineAvail = (availW - line.leftIndentPt).coerceAtLeast(8f)
                 var curX = when (line.alignment) {
-                    TextAlignMode.LEFT, TextAlignMode.JUSTIFY -> x + el.insetLeftPt
-                    TextAlignMode.CENTER -> x + el.insetLeftPt + ((availW - line.totalWidth).coerceAtLeast(0f)) / 2f
+                    TextAlignMode.LEFT, TextAlignMode.JUSTIFY -> x + el.insetLeftPt + line.leftIndentPt
+                    TextAlignMode.CENTER -> x + el.insetLeftPt + line.leftIndentPt + ((lineAvail - line.totalWidth).coerceAtLeast(0f)) / 2f
                     TextAlignMode.RIGHT -> x + w - el.insetRightPt - line.totalWidth
                 }
-                val baseY = curY + line.ascentPt
                 for (span in line.spans) {
                     JvmAwt.setColor(g, JvmAwt.color(span.run.colorArgb))
                     JvmAwt.setFont(g, awtFont(span.run, scale))
                     JvmAwt.drawString(g, span.text, curX, baseY)
                     curX += span.width
                 }
-                curY += line.heightPt
+                curY += line.heightPt + line.spaceAfterPt
             }
             JvmAwt.setClip(g, oldClip)
         }

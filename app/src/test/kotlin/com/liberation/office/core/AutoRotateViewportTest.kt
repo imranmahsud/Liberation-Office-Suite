@@ -150,4 +150,112 @@ class AutoRotateViewportTest {
         assertEquals(expectedMaxX, clamped.x, 0.5f)
         assertEquals(-expectedMaxY, clamped.y, 0.5f)
     }
+
+    @Test
+    fun unlimitedZoomOutAndZoomInWorkInPortraitAndLandscape() {
+        val state = FixedPageViewportState(ViewportFitMode.FIT_WIDTH)
+        state.zoomBy(0.1f, minZoom = 0.02f, maxZoom = 100f)
+        assertEquals(0.1f, state.userZoomMultiplier, 0.001f)
+        state.zoomBy(0.1f, minZoom = 0.02f, maxZoom = 100f)
+        assertEquals(0.02f, state.userZoomMultiplier, 0.001f)
+
+        state.zoomBy(1000f, minZoom = 0.02f, maxZoom = 100f)
+        assertEquals(20f, state.userZoomMultiplier, 0.001f)
+        state.zoomBy(10f, minZoom = 0.02f, maxZoom = 100f)
+        assertEquals(100f, state.userZoomMultiplier, 0.001f)
+
+        val sheetW = 1400.0
+        val sheetH = 1800.0
+        val portraitVp = IntSize(1080, 2200)
+        val landscapeVp = IntSize(2200, 1080)
+        val baseScale = 1.8f
+
+        val panOutPortrait = ViewportScaleMath.computeZoomToPointPan(
+            tapPx = Offset(540f, 1100f),
+            currentPanPx = Offset(-300f, -400f),
+            viewportSizePx = portraitVp,
+            baseScalePxPerPt = baseScale,
+            currentZoom = 1.0f,
+            targetZoom = 0.25f,
+            pageWidthPt = sheetW,
+            pageHeightPt = sheetH,
+            originAnchored = true
+        )
+        assertTrue(panOutPortrait.x <= 0f)
+        assertTrue(panOutPortrait.y <= 0f)
+
+        val panOutLandscape = ViewportScaleMath.computeZoomToPointPan(
+            tapPx = Offset(1100f, 540f),
+            currentPanPx = Offset(-200f, -300f),
+            viewportSizePx = landscapeVp,
+            baseScalePxPerPt = baseScale,
+            currentZoom = 1.0f,
+            targetZoom = 0.25f,
+            pageWidthPt = sheetW,
+            pageHeightPt = sheetH,
+            originAnchored = true
+        )
+        assertTrue(panOutLandscape.x <= 0f)
+        assertTrue(panOutLandscape.y <= 0f)
+    }
+
+    @Test
+    fun doubleTapRestoresFromZoomedOutAndHighZoomInFreePan() {
+        val state = FixedPageViewportState(ViewportFitMode.FIT_WIDTH)
+        state.viewportSizePx = IntSize(2200, 1080)
+        val sheetW = 1200.0
+        val sheetH = 1600.0
+        val baseScale = 1.8f
+
+        state.userZoomMultiplier = 0.35f
+        state.panOffsetPx = Offset.Zero
+        state.handleDoubleTap(
+            tapPx = Offset(600f, 400f),
+            baseScalePxPerPt = baseScale,
+            pageWidthPt = sheetW,
+            pageHeightPt = sheetH,
+            freePan = true,
+            minZoomMultiplier = 0.02f
+        )
+        assertEquals(1f, state.userZoomMultiplier, 0.001f)
+
+        state.userZoomMultiplier = 8.0f
+        state.panOffsetPx = Offset(-450f, -620f)
+        state.returnZoomMultiplier = 1f
+        state.returnPanOffsetPx = Offset(-50f, -80f)
+        state.handleDoubleTap(
+            tapPx = Offset(600f, 400f),
+            baseScalePxPerPt = baseScale,
+            pageWidthPt = sheetW,
+            pageHeightPt = sheetH,
+            freePan = true,
+            minZoomMultiplier = 0.02f
+        )
+        assertEquals(1f, state.userZoomMultiplier, 0.001f)
+        assertEquals(Offset(-50f, -80f), state.panOffsetPx)
+        assertEquals(8.0f, state.previousZoomMultiplier, 0.001f)
+    }
+
+    @Test
+    fun freePanClampsToOriginWhenZoomedOutSmallerThanLandscapeViewport() {
+        val landscapeVp = IntSize(2200, 1080)
+        val clampedSmall = ViewportScaleMath.clampFreePan(
+            panPx = Offset(-120f, -90f),
+            viewportSizePx = landscapeVp,
+            effectivePxPerPt = 0.3f,
+            pageWidthPt = 1000.0,
+            pageHeightPt = 1000.0
+        )
+        assertEquals(Offset.Zero, clampedSmall)
+
+        val clampedLarge = ViewportScaleMath.clampFreePan(
+            panPx = Offset(-5000f, -5000f),
+            viewportSizePx = landscapeVp,
+            effectivePxPerPt = 3.0f,
+            pageWidthPt = 1000.0,
+            pageHeightPt = 1000.0
+        )
+        assertEquals(-800f, clampedLarge.x, 0.5f)
+        assertEquals(-1920f, clampedLarge.y, 0.5f)
+    }
 }

@@ -114,17 +114,17 @@ class VisualCorpusRenderAndAuditTest {
             }
         }
 
-        // 3. Presenter: DFC Schemes Photo Presentation 2026.pptx
+        // 3. Presenter: DFC Schemes Photo Presentation 2026.pptx (true <p:sldIdLst> order: Slide 21/32 = slide21.xml, Scheme 210664)
         val deck = PptxCodec.read(OoxmlPackage.openReadOnlyFile(pptxFile), pptxFile.name)
         assertEquals(32, deck.slides.size)
 
-        val slide14 = deck.slides[13] // 14 / 32 (Scheme 210664)
-        val footerShape = slide14.elements.filterIsInstance<SlideElement.ShapeElement>()
+        val slide21 = deck.slides[20] // 21 / 32 (Scheme 210664)
+        val footerShape = slide21.elements.filterIsInstance<SlideElement.ShapeElement>()
             .firstOrNull { it.fullText().contains("Government of Khyber Pakhtunkhwa") }
-        val titleShape = slide14.elements.filterIsInstance<SlideElement.ShapeElement>()
+        val titleShape = slide21.elements.filterIsInstance<SlideElement.ShapeElement>()
             .firstOrNull { it.fullText().contains("210664") }
-        assertTrue("Footer must exist on Slide 14", footerShape != null)
-        assertTrue("Title 210664 must exist on Slide 14", titleShape != null)
+        assertTrue("Footer must exist on Slide 21", footerShape != null)
+        assertTrue("Title 210664 must exist on Slide 21", titleShape != null)
         assertTrue(
             "Footer yPt (${footerShape!!.yPt}) must be at bottom (>480pt), not overlapping title (${titleShape!!.yPt}..${titleShape.yPt + titleShape.heightPt})",
             footerShape.yPt > 480.0 && footerShape.yPt > titleShape.yPt + titleShape.heightPt

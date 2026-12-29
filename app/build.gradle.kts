@@ -22,8 +22,8 @@ android {
         applicationId = "com.liberation.office"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.1.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -115,8 +115,6 @@ dependencies {
     testImplementation("org.jetbrains.kotlin:kotlin-test:2.0.21")
 
     // ML Kit AI dependencies
-    implementation("com.google.mlkit:summarization:17.1.0")
-    implementation("com.google.mlkit:translation-core:17.1.0")
-    implementation("com.google.mlkit:translation-languages:17.1.0")
-    implementation("com.google.mlkit:language-id:17.1.0")
+    implementation("com.google.mlkit:translate:17.0.0")
+    implementation("com.google.mlkit:language-id:17.0.0")
 }

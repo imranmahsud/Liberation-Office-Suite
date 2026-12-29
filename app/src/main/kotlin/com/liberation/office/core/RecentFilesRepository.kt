@@ -54,7 +54,8 @@ object RecentFilesRepository {
             .remove(KEY_LIST)
             .apply()
     }
-}
+
+    fun record(context: Context, entry: RecentDocumentEntry) {
         val current = list(context).filterNot { it.uriString == entry.uriString }.toMutableList()
         current.add(0, entry)
         val trimmed = current.take(MAX_ENTRIES)

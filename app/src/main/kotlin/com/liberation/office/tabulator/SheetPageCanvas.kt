@@ -14,9 +14,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import com.liberation.office.core.PageSetupSpec
 import kotlin.math.min
 
 object SheetPdfRenderer {
+    private val tfNormal = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+    private val tfBold = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+    private val tfItalic = Typeface.create(Typeface.SANS_SERIF, Typeface.ITALIC)
+    private val tfBoldItalic = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD_ITALIC)
 
     fun drawSheetPage(
         canvas: Canvas,
@@ -45,7 +50,9 @@ object SheetPdfRenderer {
         slice: SheetPageSlice,
         originXPt: Float,
         originYPt: Float,
-        drawHeadersAndFooters: Boolean
+        drawHeadersAndFooters: Boolean,
+        visibleRectPt: RectF? = null,
+        pxPerPtHint: Float = 1f
     ) {
         val ps = sheet.printSetup.pageSetup
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -84,15 +91,22 @@ object SheetPdfRenderer {
             curY += if (r in sheet.hiddenRows) 0f else sheet.rowHeightPt(r).toFloat()
         }
 
+        val visLeft = (visibleRectPt?.left ?: Float.NEGATIVE_INFINITY) - 250f
+        val visRight = (visibleRectPt?.right ?: Float.POSITIVE_INFINITY) + 250f
+        val visTop = (visibleRectPt?.top ?: Float.NEGATIVE_INFINITY) - 250f
+        val visBottom = (visibleRectPt?.bottom ?: Float.POSITIVE_INFINITY) + 250f
+
         // Draw cells
         for (r in slice.rowStart..slice.rowEnd) {
             if (r in sheet.hiddenRows) continue
             val y = rowOffsets[r] ?: continue
             val h = sheet.rowHeightPt(r).toFloat()
+            if (visibleRectPt != null && (y + h < visTop || y > visBottom)) continue
             for (c in slice.colStart..slice.colEnd) {
                 if (c in sheet.hiddenCols) continue
                 val x = colOffsets[c] ?: continue
                 val w = sheet.colWidthPt(c).toFloat()
+                if (visibleRectPt != null && (x + w < visLeft || x > visRight)) continue
 
                 val merge = sheet.mergedRanges.firstOrNull { it.contains(r, c) }
                 if (merge != null && (merge.startRow != r || merge.startCol != c)) {
@@ -145,18 +159,17 @@ object SheetPdfRenderer {
                 drawCellBorders(canvas, x, y, cellW, cellH, effectiveBorders, borderPaint)
 
                 // Text
-                if (cell != null) {
+                if (cell != null && style.fontSizePt * pxPerPtHint >= 2.0f) {
                     val display = NumberFormatEngine.formatValue(cell.evaluated, style.numberFormat)
                     if (display.isNotEmpty()) {
                         textPaint.color = textArgb
                         textPaint.textSize = style.fontSizePt
-                        val tfStyle = when {
-                            style.bold && style.italic -> Typeface.BOLD_ITALIC
-                            style.bold -> Typeface.BOLD
-                            style.italic -> Typeface.ITALIC
-                            else -> Typeface.NORMAL
+                        textPaint.typeface = when {
+                            style.bold && style.italic -> tfBoldItalic
+                            style.bold -> tfBold
+                            style.italic -> tfItalic
+                            else -> tfNormal
                         }
-                        textPaint.typeface = Typeface.create(Typeface.SANS_SERIF, tfStyle)
                         textPaint.isUnderlineText = style.underline
                         textPaint.isStrikeThruText = style.strikethrough
 
@@ -448,6 +461,8 @@ fun SheetPageCanvas(
     selEnd: CellCoord,
     pxPerPt: Float,
     panOffset: Offset,
+    framePageSetup: PageSetupSpec? = null,
+    anchoredOrigin: Boolean = false,
     onCellTap: (CellCoord, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -460,7 +475,7 @@ fun SheetPageCanvas(
             .fillMaxSize()
             .then(
                 if (isEditMode) {
-                    Modifier.pointerInput(sheet, viewMode, safePageIdx, pxPerPt, panOffset) {
+                    Modifier.pointerInput(sheet, viewMode, safePageIdx, pxPerPt, panOffset, anchoredOrigin) {
                         detectTapGestures(
                             onTap = { tap ->
                                 val hit = hitTestSheet(
@@ -472,7 +487,9 @@ fun SheetPageCanvas(
                                     viewportWidthPx = size.width.toFloat(),
                                     viewportHeightPx = size.height.toFloat(),
                                     pxPerPt = pxPerPt,
-                                    panOffset = panOffset
+                                    panOffset = panOffset,
+                                    framePageSetup = framePageSetup,
+                                    anchoredOrigin = anchoredOrigin
                                 )
                                 if (hit != null) {
                                     onCellTap(hit, false)
@@ -488,7 +505,9 @@ fun SheetPageCanvas(
                                     viewportWidthPx = size.width.toFloat(),
                                     viewportHeightPx = size.height.toFloat(),
                                     pxPerPt = pxPerPt,
-                                    panOffset = panOffset
+                                    panOffset = panOffset,
+                                    framePageSetup = framePageSetup,
+                                    anchoredOrigin = anchoredOrigin
                                 )
                                 if (hit != null) {
                                     onCellTap(hit, true)
@@ -501,10 +520,11 @@ fun SheetPageCanvas(
     ) {
         val canvas = drawContext.canvas.nativeCanvas
         val ps = sheet.printSetup.pageSetup
-        val pageW = ps.widthPt.toFloat()
-        val pageH = ps.heightPt.toFloat()
-        val leftOffsetPx = (size.width - pageW * pxPerPt) / 2f + panOffset.x
-        val topOffsetPx = (size.height - pageH * pxPerPt) / 2f + panOffset.y
+        val framePs = framePageSetup ?: ps
+        val pageW = framePs.widthPt.toFloat()
+        val pageH = framePs.heightPt.toFloat()
+        val leftOffsetPx = if (anchoredOrigin) panOffset.x else (size.width - pageW * pxPerPt) / 2f + panOffset.x
+        val topOffsetPx = if (anchoredOrigin) panOffset.y else (size.height - pageH * pxPerPt) / 2f + panOffset.y
 
         canvas.save()
         canvas.translate(leftOffsetPx, topOffsetPx)
@@ -611,16 +631,28 @@ fun SheetPageCanvas(
             }
         } else {
             val fullSlice = SheetPageSlice(0, 0, sheet.maxUsedRow(), 0, sheet.maxUsedCol())
-            val totalW = (0..fullSlice.colEnd).sumOf { sheet.colWidthPt(it) }.toFloat()
-            val totalH = (0..fullSlice.rowEnd).sumOf { sheet.rowHeightPt(it) }.toFloat()
+            val totalW = (0..fullSlice.colEnd).sumOf {
+                if (it in sheet.hiddenCols) 0.0 else sheet.colWidthPt(it)
+            }.toFloat()
+            val totalH = (0..fullSlice.rowEnd).sumOf {
+                if (it in sheet.hiddenRows) 0.0 else sheet.rowHeightPt(it)
+            }.toFloat()
             canvas.drawRect(0f, 0f, totalW, totalH, paperPaint)
+            val visiblePt = RectF(
+                -leftOffsetPx / pxPerPt,
+                -topOffsetPx / pxPerPt,
+                (size.width - leftOffsetPx) / pxPerPt,
+                (size.height - topOffsetPx) / pxPerPt
+            )
             SheetPdfRenderer.drawSliceContent(
                 canvas = canvas,
                 sheet = sheet,
                 slice = fullSlice,
                 originXPt = 0f,
                 originYPt = 0f,
-                drawHeadersAndFooters = false
+                drawHeadersAndFooters = false,
+                visibleRectPt = visiblePt,
+                pxPerPtHint = pxPerPt
             )
             drawFreezePaneGuides(
                 canvas = canvas,
@@ -641,6 +673,7 @@ fun SheetPageCanvas(
             val contentW = ps.contentWidthPt.toFloat()
             var nextBreakX = contentW
             for (c in 0..fullSlice.colEnd) {
+                if (c in sheet.hiddenCols) continue
                 accW += sheet.colWidthPt(c).toFloat()
                 if (accW >= nextBreakX) {
                     canvas.drawLine(accW, 0f, accW, totalH, breakPaint)
@@ -651,6 +684,7 @@ fun SheetPageCanvas(
             val contentH = ps.contentHeightPt.toFloat()
             var nextBreakY = contentH
             for (r in 0..fullSlice.rowEnd) {
+                if (r in sheet.hiddenRows) continue
                 accH += sheet.rowHeightPt(r).toFloat()
                 if (accH >= nextBreakY) {
                     canvas.drawLine(0f, accH, totalW, accH, breakPaint)
@@ -746,13 +780,16 @@ private fun hitTestSheet(
     viewportWidthPx: Float,
     viewportHeightPx: Float,
     pxPerPt: Float,
-    panOffset: Offset
+    panOffset: Offset,
+    framePageSetup: PageSetupSpec? = null,
+    anchoredOrigin: Boolean = false
 ): CellCoord? {
     val ps = sheet.printSetup.pageSetup
-    val pageW = ps.widthPt.toFloat()
-    val pageH = ps.heightPt.toFloat()
-    val leftOffsetPx = (viewportWidthPx - pageW * pxPerPt) / 2f + panOffset.x
-    val topOffsetPx = (viewportHeightPx - pageH * pxPerPt) / 2f + panOffset.y
+    val framePs = framePageSetup ?: ps
+    val pageW = framePs.widthPt.toFloat()
+    val pageH = framePs.heightPt.toFloat()
+    val leftOffsetPx = if (anchoredOrigin) panOffset.x else (viewportWidthPx - pageW * pxPerPt) / 2f + panOffset.x
+    val topOffsetPx = if (anchoredOrigin) panOffset.y else (viewportHeightPx - pageH * pxPerPt) / 2f + panOffset.y
 
     val ptX = (tapX - leftOffsetPx) / pxPerPt
     val ptY = (tapY - topOffsetPx) / pxPerPt
@@ -798,6 +835,7 @@ private fun hitTestSheet(
         var accX = 0f
         var hitCol = 0
         for (c in 0..sheet.maxUsedCol()) {
+            if (c in sheet.hiddenCols) continue
             val cw = sheet.colWidthPt(c).toFloat()
             if (ptX <= accX + cw) { hitCol = c; break }
             accX += cw
@@ -805,6 +843,7 @@ private fun hitTestSheet(
         var accY = 0f
         var hitRow = 0
         for (r in 0..sheet.maxUsedRow()) {
+            if (r in sheet.hiddenRows) continue
             val rh = sheet.rowHeightPt(r).toFloat()
             if (ptY <= accY + rh) { hitRow = r; break }
             accY += rh

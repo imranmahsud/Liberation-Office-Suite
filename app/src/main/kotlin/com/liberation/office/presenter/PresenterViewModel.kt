@@ -10,8 +10,10 @@ import androidx.lifecycle.viewModelScope
 import com.liberation.office.core.ContainerKind
 import com.liberation.office.core.DocumentIoManager
 import com.liberation.office.core.OoxmlPackage
+import com.liberation.office.core.OpenDocumentCodec
 import com.liberation.office.core.PageSetupSpec
 import com.liberation.office.core.PdfExportEngine
+import com.liberation.office.core.SupportedFormats
 import com.liberation.office.core.RecentDocumentEntry
 import com.liberation.office.core.RecentFilesRepository
 import com.liberation.office.core.SuiteDocumentType
@@ -44,6 +46,34 @@ class PresenterViewModel : ViewModel() {
     val canUndo: Boolean get() = undoStack.isNotEmpty()
     val canRedo: Boolean get() = redoStack.isNotEmpty()
 
+    fun extractPlainText(): String {
+        val sb = StringBuilder()
+        for (slide in deck.slides) {
+            for (el in slide.elements) {
+                when (el) {
+                    is SlideElement.ShapeElement -> {
+                        val t = el.fullText().trim()
+                        if (t.isNotEmpty()) sb.append(t).append('\n')
+                    }
+                    is SlideElement.TableElement -> {
+                        for (row in el.rows) {
+                            val t = row.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\t")
+                            if (t.isNotEmpty()) sb.append(t).append('\n')
+                        }
+                    }
+                    is SlideElement.ChartElement -> {
+                        val t = el.plainTextSummary()
+                        if (t.isNotEmpty()) sb.append(t).append('\n')
+                    }
+                    else -> {}
+                }
+            }
+            val notes = slide.speakerNotes.trim()
+            if (notes.isNotEmpty()) sb.append(notes).append('\n')
+        }
+        return sb.toString().trim()
+    }
+
     fun newBlankDeck() {
         undoStack.clear()
         redoStack.clear()
@@ -65,22 +95,25 @@ class PresenterViewModel : ViewModel() {
                     DocumentIoManager.takePersistablePermissionIfPossible(context, uri)
                     val file = DocumentIoManager.copyUriToCacheFile(context, uri)
                     val kind = DocumentIoManager.detectContainerKind(file)
-                    if (kind == ContainerKind.OLE2_BINARY) {
+                    if (ext == "odp") {
+                        OpenDocumentCodec.readPresentation(file.readBytes(), name) to null
+                    } else if (kind == ContainerKind.OLE2_BINARY) {
                         val b = if (file.length() <= 25_000_000L) file.readBytes() else null
                         PptBinaryCodec.readFile(file, name) to b
                     } else {
                         PptxCodec.read(OoxmlPackage.openReadOnlyFile(file), name) to null
                     }
                 }
+                val native = ext in SupportedFormats.presenterNativeWrite
                 originalBinaryBytes = binBytes
                 undoStack.clear()
                 redoStack.clear()
                 deck = loaded
-                activeUri = uri
-                activeExtension = ext
+                activeUri = if (native) uri else null
+                activeExtension = if (native) ext else "pptx"
                 selectedElementId = null
                 isDirty = false
-                statusMessage = null
+                statusMessage = if (native) null else "Imported ${ext.uppercase()} as editable presentation"
                 RecentFilesRepository.record(
                     context,
                     RecentDocumentEntry(
@@ -270,6 +303,7 @@ class PresenterViewModel : ViewModel() {
             is SlideElement.ShapeElement -> el.copy(xPt = el.xPt + dxPt, yPt = el.yPt + dyPt)
             is SlideElement.ImageElement -> el.copy(xPt = el.xPt + dxPt, yPt = el.yPt + dyPt)
             is SlideElement.TableElement -> el.copy(xPt = el.xPt + dxPt, yPt = el.yPt + dyPt)
+            is SlideElement.ChartElement -> el.copy(xPt = el.xPt + dxPt, yPt = el.yPt + dyPt)
         }
         deck = deck.copy()
         isDirty = true
@@ -294,6 +328,10 @@ class PresenterViewModel : ViewModel() {
             is SlideElement.TableElement -> el.copy(
                 widthPt = (el.widthPt + dwPt).coerceAtLeast(80.0),
                 heightPt = (el.heightPt + dhPt).coerceAtLeast(40.0)
+            )
+            is SlideElement.ChartElement -> el.copy(
+                widthPt = (el.widthPt + dwPt).coerceAtLeast(80.0),
+                heightPt = (el.heightPt + dhPt).coerceAtLeast(60.0)
             )
         }
         deck = deck.copy()

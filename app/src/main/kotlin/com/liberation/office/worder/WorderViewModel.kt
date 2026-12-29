@@ -10,8 +10,11 @@ import androidx.lifecycle.viewModelScope
 import com.liberation.office.core.ContainerKind
 import com.liberation.office.core.DocumentIoManager
 import com.liberation.office.core.OoxmlPackage
+import com.liberation.office.core.OpenDocumentCodec
 import com.liberation.office.core.PageSetupSpec
 import com.liberation.office.core.PdfExportEngine
+import com.liberation.office.core.SupportedFormats
+import com.liberation.office.core.TextImportCodec
 import com.liberation.office.core.RecentDocumentEntry
 import com.liberation.office.core.RecentFilesRepository
 import com.liberation.office.core.SuiteDocumentType
@@ -61,20 +64,23 @@ class WorderViewModel : ViewModel() {
                     DocumentIoManager.takePersistablePermissionIfPossible(context, uri)
                     val file = DocumentIoManager.copyUriToCacheFile(context, uri)
                     val kind = DocumentIoManager.detectContainerKind(file)
-                    if (kind == ContainerKind.OOXML_ZIP) {
-                        DocxCodec.read(OoxmlPackage.openReadOnlyFile(file), name)
-                    } else {
-                        DocBinaryCodec.readFile(file, name)
+                    when {
+                        ext == "odt" -> OpenDocumentCodec.readText(file.readBytes(), name)
+                        ext == "html" || ext == "htm" -> TextImportCodec.readHtml(file.readText(Charsets.UTF_8), name)
+                        ext == "md" || ext == "markdown" -> TextImportCodec.readMarkdown(file.readText(Charsets.UTF_8), name)
+                        kind == ContainerKind.OOXML_ZIP -> DocxCodec.read(OoxmlPackage.openReadOnlyFile(file), name)
+                        else -> DocBinaryCodec.readFile(file, name)
                     }
                 }
+                val native = ext in SupportedFormats.worderNativeWrite
                 undoStack.clear()
                 redoStack.clear()
                 document = loaded
-                activeUri = uri
-                activeExtension = ext
+                activeUri = if (native) uri else null
+                activeExtension = if (native) ext else "docx"
                 caret = CaretPosition(0, 0)
                 isDirty = false
-                statusMessage = null
+                statusMessage = if (native) null else "Imported ${ext.uppercase()} as editable document"
                 syncActiveStyle()
                 RecentFilesRepository.record(
                     context,
@@ -122,6 +128,26 @@ class WorderViewModel : ViewModel() {
         return PdfExportEngine.renderPagesToPdfBytes(document.pageSetup, pages.size) { canvas, pageIdx, _, _ ->
             WordPdfRenderer.drawPage(canvas, document, pages[pageIdx], showFormattingMarks = false)
         }
+    }
+
+    fun extractPlainText(): String {
+        val sb = StringBuilder()
+        for (b in document.blocks) {
+            when (b) {
+                is BlockElement.ParagraphBlock -> {
+                    val t = b.fullText().trim()
+                    if (t.isNotEmpty()) sb.append(t).append('\n')
+                }
+                is BlockElement.TableBlock -> {
+                    for (r in b.rows) for (c in r.cells) for (p in c.paragraphs) {
+                        val t = p.fullText().trim()
+                        if (t.isNotEmpty()) sb.append(t).append('\n')
+                    }
+                }
+                else -> {}
+            }
+        }
+        return sb.toString().trim()
     }
 
     fun currentParagraph(): BlockElement.ParagraphBlock? =

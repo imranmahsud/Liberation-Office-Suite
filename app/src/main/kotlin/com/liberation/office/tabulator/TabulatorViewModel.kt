@@ -10,8 +10,10 @@ import androidx.lifecycle.viewModelScope
 import com.liberation.office.core.ContainerKind
 import com.liberation.office.core.DocumentIoManager
 import com.liberation.office.core.OoxmlPackage
+import com.liberation.office.core.OpenDocumentCodec
 import com.liberation.office.core.PageSetupSpec
 import com.liberation.office.core.PdfExportEngine
+import com.liberation.office.core.SupportedFormats
 import com.liberation.office.core.RecentDocumentEntry
 import com.liberation.office.core.RecentFilesRepository
 import com.liberation.office.core.SuiteDocumentType
@@ -36,7 +38,7 @@ class TabulatorViewModel : ViewModel() {
     var activeExtension by mutableStateOf("xlsx")
         private set
 
-    var viewMode by mutableStateOf(TabulatorViewMode.A4_PAGE_LAYOUT)
+    var viewMode by mutableStateOf(TabulatorViewMode.CONTINUOUS_GRID)
     var selStart by mutableStateOf(CellCoord(0, 0))
     var selEnd by mutableStateOf(CellCoord(0, 0))
     var formulaBarText by mutableStateOf("")
@@ -53,6 +55,23 @@ class TabulatorViewModel : ViewModel() {
 
     init {
         syncFormulaBar()
+    }
+
+    fun extractPlainText(): String {
+        val sb = StringBuilder()
+        for (s in workbook.sheets) {
+            if (s.isHidden) continue
+            val rows = s.cells.entries
+                .filter { it.value.evaluated.asDisplayString().isNotBlank() }
+                .groupBy { it.key.row }
+                .toSortedMap()
+            if (rows.isEmpty()) continue
+            if (sb.isNotEmpty()) sb.append('\n')
+            for ((_, cells) in rows) {
+                sb.append(cells.sortedBy { it.key.col }.joinToString("\t") { it.value.evaluated.asDisplayString().trim() }).append('\n')
+            }
+        }
+        return sb.toString().trim()
     }
 
     fun newBlankWorkbook() {
@@ -79,21 +98,23 @@ class TabulatorViewModel : ViewModel() {
                     val file = DocumentIoManager.copyUriToCacheFile(context, uri)
                     val kind = DocumentIoManager.detectContainerKind(file)
                     when {
+                        ext == "ods" -> OpenDocumentCodec.readSpreadsheet(file.readBytes(), name)
                         kind == ContainerKind.OOXML_ZIP -> XlsxCodec.read(OoxmlPackage.openReadOnlyFile(file), name)
                         kind == ContainerKind.OLE2_BINARY || ext == "xls" -> XlsBinaryCodec.read(file.readBytes(), name)
                         else -> CsvCodec.read(file.readBytes(), name)
                     }
                 }
+                val native = ext in SupportedFormats.tabulatorNativeWrite
                 undoStack.clear()
                 redoStack.clear()
                 workbook = loaded
-                activeUri = uri
-                activeExtension = ext
+                activeUri = if (native) uri else null
+                activeExtension = if (native) ext else "xlsx"
                 selStart = CellCoord(0, 0)
                 selEnd = CellCoord(0, 0)
                 activeFilterSummary = null
                 isDirty = false
-                statusMessage = null
+                statusMessage = if (native) null else "Imported ${ext.uppercase()} as editable workbook"
                 syncFormulaBar()
                 RecentFilesRepository.record(
                     context,
@@ -608,6 +629,25 @@ class TabulatorViewModel : ViewModel() {
     private fun syncFormulaBar() {
         formulaBarText = workbook.activeSheet.cells[selStart]?.rawInput.orEmpty()
     }
+}
+
+/**
+ * Virtual frame for continuous (non-A4) viewing: covers every used column and row,
+ * so the shared viewport can fit-width scale and scroll the whole sheet.
+ */
+fun continuousSheetSetup(sheet: SheetModel): PageSetupSpec {
+    val maxRow = sheet.maxUsedRow()
+    val maxCol = sheet.maxUsedCol()
+    val totalW = (0..maxCol).sumOf {
+        if (it in sheet.hiddenCols) 0.0 else sheet.colWidthPt(it)
+    }.coerceAtLeast(1.0)
+    val totalH = (0..maxRow).sumOf {
+        if (it in sheet.hiddenRows) 0.0 else sheet.rowHeightPt(it)
+    }.coerceAtLeast(1.0)
+    return sheet.printSetup.pageSetup.copy(
+        widthPt = totalW,
+        heightPt = totalH
+    )
 }
 
 data class SheetPageSlice(

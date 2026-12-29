@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Slideshow
@@ -65,14 +66,29 @@ private fun HubScreen() {
         if (uri != null) {
             val ext = DocumentIoManager.resolveExtension(context, uri)
             val targetCls = when (ext) {
-                "xls", "xlsx", "xlsm", "csv", "tsv" -> TabulatorActivity::class.java
-                "ppt", "pptx", "pptxx", "pps", "ppsx" -> PresenterActivity::class.java
-                else -> WorderActivity::class.java
+                in SupportedFormats.tabulatorExtensions -> TabulatorActivity::class.java
+                in SupportedFormats.presenterExtensions -> PresenterActivity::class.java
+                SupportedFormats.PDF_EXTENSION -> PdfViewerActivity::class.java
+                in SupportedFormats.worderExtensions -> WorderActivity::class.java
+                "" -> {
+                    val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
+                    when {
+                        mime.contains("spreadsheet") || mime.contains("excel") || mime.contains("csv") -> TabulatorActivity::class.java
+                        mime.contains("presentation") || mime.contains("powerpoint") -> PresenterActivity::class.java
+                        mime.contains("pdf") -> PdfViewerActivity::class.java
+                        else -> WorderActivity::class.java
+                    }
+                }
+                else -> null
             }
-            context.startActivity(Intent(context, targetCls).apply {
-                data = uri
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            })
+            if (targetCls == null) {
+                android.widget.Toast.makeText(context, "Unsupported file format", android.widget.Toast.LENGTH_SHORT).show()
+            } else {
+                context.startActivity(Intent(context, targetCls).apply {
+                    data = uri
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                })
+            }
         }
     }
 
@@ -123,7 +139,7 @@ private fun HubScreen() {
             ) {
                 SuiteAppCard(
                     title = "Tabulator",
-                    subtitle = ".xlsx / .xls\nA4 Portrait",
+                    subtitle = ".xlsx / .xls / .ods\nA4 Portrait",
                     accent = LiberationColors.TabulatorAccent,
                     icon = Icons.Default.TableChart,
                     modifier = Modifier.weight(1f),
@@ -131,7 +147,7 @@ private fun HubScreen() {
                 )
                 SuiteAppCard(
                     title = "Worder",
-                    subtitle = ".docx / .doc\nA4 Portrait",
+                    subtitle = ".docx / .doc / .odt\nA4 Portrait",
                     accent = LiberationColors.WorderAccent,
                     icon = Icons.Default.Description,
                     modifier = Modifier.weight(1f),
@@ -139,7 +155,7 @@ private fun HubScreen() {
                 )
                 SuiteAppCard(
                     title = "Presenter",
-                    subtitle = ".pptx / .pptxx / .ppt\nA4 Landscape",
+                    subtitle = ".pptx / .ppt / .odp\nA4 Landscape",
                     accent = LiberationColors.PresenterAccent,
                     icon = Icons.Default.Slideshow,
                     modifier = Modifier.weight(1f),
@@ -148,7 +164,7 @@ private fun HubScreen() {
             }
 
             Button(
-                onClick = { openAnyLauncher.launch(arrayOf("*/*")) },
+                onClick = { openAnyLauncher.launch(SupportedFormats.allPickerMimes) },
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp)
             ) {
@@ -161,7 +177,7 @@ private fun HubScreen() {
                 onClick = { RecentFilesRepository.clear(context) },
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 shape = RoundedCornerShape(8.dp),
-                colors = ButtonColors(
+                colors = ButtonDefaults.buttonColors(
                     containerColor = LiberationColors.SlateCard,
                     contentColor = LiberationColors.TextPrimary
                 )

@@ -127,14 +127,28 @@ object DocumentIoManager {
         if (ext.isNotEmpty()) return ext
         val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
         return when {
+            mime.contains("opendocument.text") -> "odt"
+            mime.contains("opendocument.spreadsheet") -> "ods"
+            mime.contains("opendocument.presentation") -> "odp"
+            mime.contains("spreadsheetml.template") -> "xltx"
             mime.contains("spreadsheetml") -> "xlsx"
+            mime.contains("ms-excel.sheet.macro") -> "xlsm"
             mime.contains("ms-excel") -> "xls"
             mime.contains("csv") -> "csv"
+            mime.contains("tab-separated") -> "tsv"
+            mime.contains("wordprocessingml.template") -> "dotx"
             mime.contains("wordprocessingml") -> "docx"
+            mime.contains("ms-word.document.macro") -> "docm"
             mime.contains("msword") -> "doc"
             mime.contains("rtf") -> "rtf"
+            mime.contains("presentationml.slideshow") -> "ppsx"
+            mime.contains("presentationml.template") -> "potx"
             mime.contains("presentationml") -> "pptx"
             mime.contains("ms-powerpoint") -> "ppt"
+            mime.contains("text/html") -> "html"
+            mime.contains("markdown") -> "md"
+            mime == "text/plain" -> "txt"
+            mime.contains("pdf") -> "pdf"
             else -> ""
         }
     }

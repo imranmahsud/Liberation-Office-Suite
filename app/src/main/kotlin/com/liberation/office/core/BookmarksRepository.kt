@@ -6,12 +6,6 @@ import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
 
-enum class SuiteDocumentType {
-    TABULATOR,
-    WORDER,
-    PRESENTER
-}
-
 data class BookmarkEntry(
     val uriString: String,
     val displayName: String,
