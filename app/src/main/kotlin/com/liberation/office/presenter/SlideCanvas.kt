@@ -10,24 +10,178 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import androidx.compose.foundation.Canvas as ComposeCanvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.dp
 import com.liberation.office.core.DocumentBitmapCache
 import com.liberation.office.core.MarginsPt
 import com.liberation.office.core.PageSetupSpec
+import com.liberation.office.core.TextSelectionPainter
+import com.liberation.office.core.detectLongPressOnly
+import com.liberation.office.core.expandWordBounds
 import com.liberation.office.worder.TextAlignMode
 import com.liberation.office.worder.TextRunSpec
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+data class SlideTextSelection(
+    val blockKey: String,
+    val anchorPara: Int,
+    val anchorChar: Int,
+    val focusPara: Int,
+    val focusChar: Int
+) {
+    fun ordered(): SlideTextSelection {
+        val anchorFirst = anchorPara < focusPara || (anchorPara == focusPara && anchorChar <= focusChar)
+        return if (anchorFirst) this else SlideTextSelection(blockKey, focusPara, focusChar, anchorPara, anchorChar)
+    }
+
+    fun isEmpty(): Boolean = anchorPara == focusPara && anchorChar == focusChar
+}
+
+data class SlideSelectableBlock(
+    val key: String,
+    val elementId: String,
+    val paragraphs: List<SlideTextParagraph>,
+    val rotationDeg: Float = 0f,
+    val pivotXPt: Float = 0f,
+    val pivotYPt: Float = 0f
+)
+
+data class SlideSelectableSpan(
+    val blockKey: String,
+    val paraIndex: Int,
+    val charStart: Int,
+    val text: String,
+    val xPt: Float,
+    val lineTopPt: Float,
+    val lineHeightPt: Float,
+    val widthPt: Float
+)
+
+data class SlideHitChar(val blockKey: String, val paraIndex: Int, val charOffset: Int)
+
+/**
+ * Collects the exact line/span geometry produced by the slide renderer during a draw pass.
+ * Long-press hit testing, selection arrows, copy text and highlight all use this real layout.
+ */
+class SlideTextLayoutCache {
+    private val blockMap = LinkedHashMap<String, SlideSelectableBlock>()
+    private val spanList = mutableListOf<SlideSelectableSpan>()
+
+    fun reset() {
+        blockMap.clear()
+        spanList.clear()
+    }
+
+    fun registerBlock(block: SlideSelectableBlock) {
+        blockMap[block.key] = block
+    }
+
+    fun addSpan(span: SlideSelectableSpan) {
+        if (span.text.isNotEmpty()) spanList.add(span)
+    }
+
+    fun textForSelection(selection: SlideTextSelection): String {
+        val os = selection.ordered()
+        val block = blockMap[os.blockKey] ?: return ""
+        val sb = StringBuilder()
+        for (p in os.anchorPara..os.focusPara) {
+            val txt = block.paragraphs.getOrNull(p)?.fullText() ?: continue
+            val s = (if (p == os.anchorPara) os.anchorChar else 0).coerceIn(0, txt.length)
+            val e = (if (p == os.focusPara) os.focusChar else txt.length).coerceIn(s, txt.length)
+            if (p > os.anchorPara) sb.append('\n')
+            if (e > s) sb.append(txt.substring(s, e))
+        }
+        return sb.toString()
+    }
+
+    private fun rotateAround(pt: Offset, pivot: Offset, deg: Float): Offset {
+        if (deg == 0f) return pt
+        val rad = Math.toRadians(deg.toDouble())
+        val c = cos(rad).toFloat()
+        val s = sin(rad).toFloat()
+        val dx = pt.x - pivot.x
+        val dy = pt.y - pivot.y
+        return Offset(pivot.x + dx * c - dy * s, pivot.y + dx * s + dy * c)
+    }
+
+    private fun toLocal(block: SlideSelectableBlock, slidePt: Offset): Offset {
+        if (block.rotationDeg == 0f) return slidePt
+        return rotateAround(slidePt, Offset(block.pivotXPt, block.pivotYPt), -block.rotationDeg)
+    }
+
+    private fun toSlide(block: SlideSelectableBlock, localPt: Offset): Offset {
+        if (block.rotationDeg == 0f) return localPt
+        return rotateAround(localPt, Offset(block.pivotXPt, block.pivotYPt), block.rotationDeg)
+    }
+
+    fun hitCharAt(slidePt: Offset): SlideHitChar? {
+        var best: SlideSelectableSpan? = null
+        var bestDist = Float.MAX_VALUE
+        var bestChar = 0
+        for (span in spanList) {
+            val block = blockMap[span.blockKey] ?: continue
+            val p = toLocal(block, slidePt)
+            if (p.y < span.lineTopPt - 3f || p.y > span.lineTopPt + span.lineHeightPt + 3f) continue
+            val x0 = span.xPt
+            val x1 = span.xPt + span.widthPt.coerceAtLeast(0f)
+            if (p.x < x0 - 4f || p.x > x1 + 4f) continue
+            val dy = abs(p.y - (span.lineTopPt + span.lineHeightPt * 0.5f))
+            if (dy < bestDist) {
+                bestDist = dy
+                best = span
+                val ratio = if (span.widthPt > 0.1f) ((p.x - x0) / span.widthPt).coerceIn(0f, 1f) else 0f
+                bestChar = span.charStart + (ratio * span.text.length).roundToInt().coerceIn(0, span.text.length)
+            }
+        }
+        val s = best ?: return null
+        return SlideHitChar(s.blockKey, s.paraIndex, bestChar)
+    }
+
+    fun wordSelectionAt(slidePt: Offset): SlideTextSelection? {
+        val hit = hitCharAt(slidePt) ?: return null
+        val block = blockMap[hit.blockKey] ?: return null
+        val txt = block.paragraphs.getOrNull(hit.paraIndex)?.fullText().orEmpty()
+        if (txt.isEmpty()) return null
+        val (s, e) = expandWordBounds(txt, hit.charOffset)
+        if (e <= s) return null
+        return SlideTextSelection(hit.blockKey, hit.paraIndex, s, hit.paraIndex, e)
+    }
+
+    fun charPositionInBlock(blockKey: String, slidePt: Offset): Pair<Int, Int>? {
+        val hit = hitCharAt(slidePt) ?: return null
+        if (hit.blockKey != blockKey) return null
+        return hit.paraIndex to hit.charOffset
+    }
+
+    fun endpointPt(blockKey: String, para: Int, charOffset: Int): Offset? {
+        val spans = spanList.filter { it.blockKey == blockKey && it.paraIndex == para }
+        if (spans.isEmpty()) return null
+        val target = spans.firstOrNull { charOffset <= it.charStart + it.text.length } ?: spans.last()
+        val ratio = if (target.widthPt > 0.05f && target.text.isNotEmpty()) {
+            ((charOffset - target.charStart).coerceIn(0, target.text.length)).toFloat() / target.text.length
+        } else 0f
+        val local = Offset(target.xPt + target.widthPt * ratio, target.lineTopPt + target.lineHeightPt)
+        val block = blockMap[blockKey] ?: return local
+        return toSlide(block, local)
+    }
+}
 
 object SlidePdfRenderer {
 
@@ -35,7 +189,9 @@ object SlidePdfRenderer {
         canvas: Canvas,
         slide: SlideModel,
         slideSetup: PageSetupSpec,
-        selectedElementId: String? = null
+        selectedElementId: String? = null,
+        textSelection: SlideTextSelection? = null,
+        textSink: SlideTextLayoutCache? = null
     ) {
         val w = slideSetup.widthPt.toFloat()
         val h = slideSetup.heightPt.toFloat()
@@ -69,7 +225,7 @@ object SlidePdfRenderer {
         }
 
         for (el in slide.elements) {
-            drawElement(canvas, el, slideSetup)
+            drawElement(canvas, el, slideSetup, textSelection, textSink)
         }
 
         canvas.restore()
@@ -223,7 +379,13 @@ object SlidePdfRenderer {
         return DashPathEffect(intervals, 0f)
     }
 
-    private fun drawElement(canvas: Canvas, el: SlideElement, slideSetup: PageSetupSpec) {
+    private fun drawElement(
+        canvas: Canvas,
+        el: SlideElement,
+        slideSetup: PageSetupSpec,
+        textSelection: SlideTextSelection? = null,
+        textSink: SlideTextLayoutCache? = null
+    ) {
         val x = el.xPt.toFloat()
         val y = el.yPt.toFloat()
         val w = el.widthPt.toFloat()
@@ -267,7 +429,7 @@ object SlidePdfRenderer {
                 } else {
                     drawShapeGeometry(canvas, el.shapeKind, x, y, w, h, fillPaint, strokePaint, el.flipH, el.flipV, el.cornerRadiusRatio)
                 }
-                drawShapeText(canvas, el, x, y, w, h, slideSetup)
+                drawShapeText(canvas, el, x, y, w, h, slideSetup, textSelection, textSink, el.rotationDeg, x + w / 2f, y + h / 2f)
             }
             is SlideElement.ImageElement -> {
                 val bmp = el.imageSource?.let { DocumentBitmapCache.getOrDecode(it) }
@@ -300,7 +462,7 @@ object SlidePdfRenderer {
                 }
             }
             is SlideElement.TableElement -> {
-                drawTableElement(canvas, el, x, y, w, h)
+                drawTableElement(canvas, el, x, y, w, h, textSelection, textSink, el.rotationDeg, x + w / 2f, y + h / 2f)
             }
             is SlideElement.ChartElement -> {
                 SlideChartRenderer.drawChart(canvas, el.chart, x, y, w, h)
@@ -316,7 +478,12 @@ object SlidePdfRenderer {
         x: Float,
         y: Float,
         w: Float,
-        h: Float
+        h: Float,
+        textSelection: SlideTextSelection? = null,
+        textSink: SlideTextLayoutCache? = null,
+        rotationDeg: Float = 0f,
+        pivotX: Float = 0f,
+        pivotY: Float = 0f
     ) {
         val rows = el.rows.size.coerceAtLeast(1)
         val cols = el.rows.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: 1
@@ -432,7 +599,14 @@ object SlidePdfRenderer {
                         isTableCell = true,
                         noTextWrap = false,
                         clipToBox = true,
-                        slideSetup = null
+                        slideSetup = null,
+                        textSink = textSink,
+                        blockKey = "${el.id}#$r:$c",
+                        elementId = el.id,
+                        textSelection = textSelection,
+                        rotationDeg = rotationDeg,
+                        pivotX = pivotX,
+                        pivotY = pivotY
                     )
                 }
                 cx += cwBase
@@ -706,7 +880,13 @@ object SlidePdfRenderer {
         path.close()
     }
 
-    private data class WrappedSpan(val text: String, val run: TextRunSpec, val width: Float)
+    private data class WrappedSpan(
+        val text: String,
+        val run: TextRunSpec,
+        val width: Float,
+        val paraIndex: Int = 0,
+        val charStart: Int = 0
+    )
     private data class WrappedLine(
         val spans: List<WrappedSpan>,
         val totalWidth: Float,
@@ -728,7 +908,12 @@ object SlidePdfRenderer {
         y: Float,
         w: Float,
         h: Float,
-        slideSetup: PageSetupSpec
+        slideSetup: PageSetupSpec,
+        textSelection: SlideTextSelection? = null,
+        textSink: SlideTextLayoutCache? = null,
+        rotationDeg: Float = 0f,
+        pivotX: Float = 0f,
+        pivotY: Float = 0f
     ) {
         if (el.paragraphs.isEmpty()) return
         val availW = (w - el.insetLeftPt - el.insetRightPt).coerceAtLeast(16f)
@@ -758,7 +943,14 @@ object SlidePdfRenderer {
             isTableCell = false,
             noTextWrap = el.noTextWrap,
             clipToBox = !(el.expandShapeToFitText || el.isTextBox),
-            slideSetup = slideSetup
+            slideSetup = slideSetup,
+            textSink = textSink,
+            blockKey = el.id,
+            elementId = el.id,
+            textSelection = textSelection,
+            rotationDeg = rotationDeg,
+            pivotX = pivotX,
+            pivotY = pivotY
         )
     }
 
@@ -784,8 +976,22 @@ object SlidePdfRenderer {
         isTableCell: Boolean,
         noTextWrap: Boolean,
         clipToBox: Boolean,
-        slideSetup: PageSetupSpec?
+        slideSetup: PageSetupSpec?,
+        textSink: SlideTextLayoutCache? = null,
+        blockKey: String? = null,
+        elementId: String? = null,
+        textSelection: SlideTextSelection? = null,
+        rotationDeg: Float = 0f,
+        pivotX: Float = 0f,
+        pivotY: Float = 0f
     ) {
+        if (textSink != null && blockKey != null && elementId != null) {
+            textSink.registerBlock(SlideSelectableBlock(blockKey, elementId, paragraphs, rotationDeg, pivotX, pivotY))
+        }
+        val selPaint = if (textSelection != null && blockKey != null && textSelection.blockKey == blockKey) {
+            Paint().apply { color = TextSelectionPainter.HIGHLIGHT_ARGB; style = Paint.Style.FILL }
+        } else null
+        val selOrdered = textSelection?.ordered()
         fun configureRunPaint(run: TextRunSpec, scale: Float) {
             SlideTypography.configurePaint(
                 paint = paint,
@@ -892,17 +1098,22 @@ object SlidePdfRenderer {
                     curW = 0f
                 }
 
+                var runOffset = 0
                 for (run in p.runs) {
                     configureRunPaint(run, scale)
                     val subLines = run.text.split('\n')
                     subLines.forEachIndexed { lineIdx, sub ->
-                        if (lineIdx > 0) flushLine()
+                        if (lineIdx > 0) {
+                            flushLine()
+                            runOffset += 1
+                        }
                         if (noTextWrap) {
                             val pw = paint.measureText(sub)
-                            currentLine.add(WrappedSpan(sub, run, pw))
+                            currentLine.add(WrappedSpan(sub, run, pw, pIdx, runOffset))
                             curW += pw
                         } else {
                             val parts = sub.split(Regex("(?<= )"))
+                            var partOffset = 0
                             for (part in parts) {
                                 if (part.isEmpty()) continue
                                 val pw = paint.measureText(part)
@@ -922,16 +1133,18 @@ object SlidePdfRenderer {
                                         val slice = part.substring(offset, fitEnd)
                                         val sw = paint.measureText(slice)
                                         if (currentLine.isNotEmpty() && curW + sw > currentLineAvailW()) flushLine()
-                                        currentLine.add(WrappedSpan(slice, run, sw))
+                                        currentLine.add(WrappedSpan(slice, run, sw, pIdx, runOffset + partOffset + offset))
                                         curW += sw
                                         offset = fitEnd
                                     }
                                 } else {
-                                    currentLine.add(WrappedSpan(part, run, pw))
+                                    currentLine.add(WrappedSpan(part, run, pw, pIdx, runOffset + partOffset))
                                     curW += pw
                                 }
+                                partOffset += part.length
                             }
                         }
+                        runOffset += sub.length
                     }
                 }
                 flushLine()
@@ -1015,6 +1228,7 @@ object SlidePdfRenderer {
 
         for (line in wrappedLines) {
             curY += line.spaceBeforePt
+            val lineTopY = curY
             val baselineY = curY + line.ascentPt
 
             if (line.bulletText != null && line.bulletRun != null) {
@@ -1030,9 +1244,38 @@ object SlidePdfRenderer {
                 TextAlignMode.RIGHT -> boxX + boxW - insetR - line.totalWidth
             }
             for (span in line.spans) {
+                if (selPaint != null && selOrdered != null && span.text.isNotEmpty() &&
+                    span.paraIndex in selOrdered.anchorPara..selOrdered.focusPara
+                ) {
+                    val selS = if (span.paraIndex == selOrdered.anchorPara) selOrdered.anchorChar else 0
+                    val selE = if (span.paraIndex == selOrdered.focusPara) selOrdered.focusChar else Int.MAX_VALUE
+                    val spanEnd = span.charStart + span.text.length
+                    val a = max(span.charStart, selS)
+                    val b = min(spanEnd, selE)
+                    if (b > a) {
+                        val denom = span.text.length.coerceAtLeast(1).toFloat()
+                        val x1 = curX + span.width * ((a - span.charStart).toFloat() / denom).coerceIn(0f, 1f)
+                        val x2 = curX + span.width * ((b - span.charStart).toFloat() / denom).coerceIn(0f, 1f)
+                        canvas.drawRect(x1, lineTopY, max(x1, x2), lineTopY + line.heightPt, selPaint)
+                    }
+                }
                 configureRunPaint(span.run, scale)
                 paint.textAlign = Paint.Align.LEFT
                 canvas.drawText(span.text, curX, baselineY, paint)
+                if (textSink != null && blockKey != null) {
+                    textSink.addSpan(
+                        SlideSelectableSpan(
+                            blockKey = blockKey,
+                            paraIndex = span.paraIndex,
+                            charStart = span.charStart,
+                            text = span.text,
+                            xPt = curX,
+                            lineTopPt = lineTopY,
+                            lineHeightPt = line.heightPt,
+                            widthPt = span.width
+                        )
+                    )
+                }
                 curX += span.width
             }
             curY += line.heightPt + line.spaceAfterPt
@@ -1052,8 +1295,37 @@ fun SlideCanvas(
     onSelectElement: (String?) -> Unit,
     onDoubleTapElement: (String) -> Unit,
     onDragSelected: (Double, Double) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    textSelection: SlideTextSelection? = null,
+    textLayoutCache: SlideTextLayoutCache? = null,
+    onStartTextSelection: (SlideTextSelection) -> Unit = { },
+    onDragTextSelection: (SlideTextSelection) -> Unit = { }
 ) {
+    val cache = textLayoutCache ?: remember { SlideTextLayoutCache() }
+    val currentSlide by rememberUpdatedState(slide)
+    val currentSlideSetup by rememberUpdatedState(slideSetup)
+    val currentPxPerPt by rememberUpdatedState(pxPerPt)
+    val currentPanOffset by rememberUpdatedState(panOffset)
+    val currentIsEditMode by rememberUpdatedState(isEditMode)
+    val currentSelection by rememberUpdatedState(textSelection)
+    val currentCache by rememberUpdatedState(cache)
+    val currentOnSelectElement by rememberUpdatedState(onSelectElement)
+    val currentOnDoubleTap by rememberUpdatedState(onDoubleTapElement)
+    val currentOnDragSelected by rememberUpdatedState(onDragSelected)
+    val currentOnStartTextSel by rememberUpdatedState(onStartTextSelection)
+    val currentOnDragTextSel by rememberUpdatedState(onDragTextSelection)
+
+    fun startTextSelectionAt(tap: Offset, vw: Float, vh: Float) {
+        val setup = currentSlideSetup
+        val pageW = setup.widthPt.toFloat()
+        val pageH = setup.heightPt.toFloat()
+        val left = (vw - pageW * currentPxPerPt) / 2f + currentPanOffset.x
+        val top = (vh - pageH * currentPxPerPt) / 2f + currentPanOffset.y
+        val pt = Offset((tap.x - left) / currentPxPerPt, (tap.y - top) / currentPxPerPt)
+        val sel = currentCache.wordSelectionAt(pt) ?: return
+        currentOnStartTextSel(sel)
+    }
+
     ComposeCanvas(
         modifier = modifier
             .fillMaxSize()
@@ -1068,13 +1340,22 @@ fun SlideCanvas(
                             onDoubleTap = { tap ->
                                 val hit = hitTestSlide(slide, slideSetup, tap.x, tap.y, size.width.toFloat(), size.height.toFloat(), pxPerPt, panOffset)
                                 if (hit != null) onDoubleTapElement(hit.id)
+                            },
+                            onLongPress = { tap ->
+                                startTextSelectionAt(tap, size.width.toFloat(), size.height.toFloat())
                             }
                         )
                     }
-                } else Modifier
+                } else {
+                    Modifier.pointerInput(Unit) {
+                        detectLongPressOnly { tap ->
+                            startTextSelectionAt(tap, size.width.toFloat(), size.height.toFloat())
+                        }
+                    }
+                }
             )
             .then(
-                if (isEditMode && selectedElementId != null) {
+                if (isEditMode && selectedElementId != null && textSelection == null) {
                     Modifier.pointerInput(selectedElementId, pxPerPt) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
@@ -1083,6 +1364,45 @@ fun SlideCanvas(
                     }
                 } else Modifier
             )
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val sel = currentSelection?.takeIf { !it.isEmpty() } ?: return@awaitEachGesture
+                    val setup = currentSlideSetup
+                    val pageW = setup.widthPt.toFloat()
+                    val pageH = setup.heightPt.toFloat()
+                    val vw = size.width.toFloat()
+                    val vh = size.height.toFloat()
+                    val left = (vw - pageW * currentPxPerPt) / 2f + currentPanOffset.x
+                    val top = (vh - pageH * currentPxPerPt) / 2f + currentPanOffset.y
+                    val os = sel.ordered()
+                    val startLocal = currentCache.endpointPt(os.blockKey, os.anchorPara, os.anchorChar)
+                    val endLocal = currentCache.endpointPt(os.blockKey, os.focusPara, os.focusChar)
+                    val startAnchor = startLocal?.let { Offset(left + it.x * currentPxPerPt, top + it.y * currentPxPerPt) }
+                    val endAnchor = endLocal?.let { Offset(left + it.x * currentPxPerPt, top + it.y * currentPxPerPt) }
+                    val radiusPx = 9.dp.toPx()
+                    val hitStart = startAnchor != null && TextSelectionPainter.isHandleHit(down.position, startAnchor, radiusPx, -1)
+                    val hitEnd = endAnchor != null && TextSelectionPainter.isHandleHit(down.position, endAnchor, radiusPx, 1)
+                    if (!hitStart && !hitEnd) return@awaitEachGesture
+                    val grabbedStart = if (hitStart && hitEnd) {
+                        (down.position - startAnchor!!).getDistance() <= (down.position - endAnchor!!).getDistance()
+                    } else hitStart
+                    down.consume()
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        change.consume()
+                        val pt = Offset((change.position.x - left) / currentPxPerPt, (change.position.y - top) / currentPxPerPt)
+                        val hitPos = currentCache.charPositionInBlock(os.blockKey, pt) ?: continue
+                        if (grabbedStart) {
+                            currentOnDragTextSel(SlideTextSelection(os.blockKey, hitPos.first, hitPos.second, os.focusPara, os.focusChar))
+                        } else {
+                            currentOnDragTextSel(SlideTextSelection(os.blockKey, os.anchorPara, os.anchorChar, hitPos.first, hitPos.second))
+                        }
+                    }
+                }
+            }
     ) {
         val canvas = drawContext.canvas.nativeCanvas
         val pageW = slideSetup.widthPt.toFloat()
@@ -1099,9 +1419,25 @@ fun SlideCanvas(
             style = Paint.Style.FILL
         }
         canvas.drawRect(5f, 5f, pageW + 5f, pageH + 5f, shadowPaint)
-        SlidePdfRenderer.drawSlide(canvas, slide, slideSetup, selectedElementId)
+        cache.reset()
+        SlidePdfRenderer.drawSlide(canvas, slide, slideSetup, selectedElementId, textSelection, cache)
 
         canvas.restore()
+
+        val orderedSel = textSelection?.ordered()?.takeIf { !it.isEmpty() }
+        if (orderedSel != null) {
+            val radiusPx = 9.dp.toPx()
+            val s = cache.endpointPt(orderedSel.blockKey, orderedSel.anchorPara, orderedSel.anchorChar)
+            val e = cache.endpointPt(orderedSel.blockKey, orderedSel.focusPara, orderedSel.focusChar)
+            if (s != null) {
+                val anchor = Offset(leftOffsetPx + s.x * pxPerPt, topOffsetPx + s.y * pxPerPt)
+                TextSelectionPainter.drawHandle(canvas, anchor, radiusPx, stemDirection = -1)
+            }
+            if (e != null) {
+                val anchor = Offset(leftOffsetPx + e.x * pxPerPt, topOffsetPx + e.y * pxPerPt)
+                TextSelectionPainter.drawHandle(canvas, anchor, radiusPx, stemDirection = 1)
+            }
+        }
     }
 }
 

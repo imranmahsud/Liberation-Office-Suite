@@ -64,7 +64,9 @@ fun WorderScreen(
     var isChromeHidden by remember { mutableStateOf(false) }
     var isRibbonExpanded by remember { mutableStateOf(true) }
     var currentPageIndex by remember { mutableIntStateOf(0) }
-    LaunchedEffect(doc.title) { currentPageIndex = 0 }
+    var textSelection by remember { mutableStateOf<WordTextSelection?>(null) }
+    LaunchedEffect(doc.title) { currentPageIndex = 0; textSelection = null }
+    LaunchedEffect(currentPageIndex) { textSelection = null }
 
     var showPageJumpDialog by remember { mutableStateOf(false) }
     var twoPageSpread by remember { mutableStateOf(false) }
@@ -367,6 +369,7 @@ fun WorderScreen(
                 state = viewportState,
                 showRuler = isEditMode && !isChromeHidden,
                 twoPageSpread = twoPageSpread,
+                disableFlick = textSelection != null,
                 nightCanvasMode = nightCanvas,
                 onFlickPrevious = {
                     val step = if (twoPageSpread) 2 else 1
@@ -393,8 +396,32 @@ fun WorderScreen(
                     isEditMode = isEditMode,
                     pxPerPt = pxPerPt,
                     panOffset = panOffset,
-                    onCaretTap = { viewModel.caret = it }
+                    onCaretTap = { viewModel.caret = it },
+                    selection = textSelection,
+                    onStartSelection = { block, s, e ->
+                        textSelection = WordTextSelection(block, s, block, e)
+                    },
+                    onDragSelection = { ab, ac, fb, fc ->
+                        val next = WordTextSelection(ab, ac, fb, fc).ordered()
+                        textSelection = next.takeIf { !it.isEmpty() }
+                    }
                 )
+            }
+
+            textSelection?.let { sel ->
+                val selectedText = wordSelectionText(doc, sel)
+                if (selectedText.isNotEmpty()) {
+                    SelectionActionBar(
+                        text = selectedText,
+                        accentColor = LiberationColors.WorderAccent,
+                        onCopied = {
+                            textSelection = null
+                            viewModel.statusMessage = "Copied"
+                        },
+                        onDismiss = { textSelection = null },
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    )
+                }
             }
 
             if (isChromeHidden) {

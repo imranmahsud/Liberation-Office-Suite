@@ -386,8 +386,16 @@ fun FixedPageViewportContainer(
     val panNow = if (directTracking) state.panOffsetPx else animatedPan
     val effectivePxPerPt = (baseScaleNow * zoomNow).coerceIn(0.01f, 500f)
 
-    // Keep page centered when rotating or returning to 1.0x zoom
-    LaunchedEffect(state.viewportSizePx.width, state.viewportSizePx.height, targetBaseScale, freePan, minZoomMultiplier) {
+    // Keep page centered when rotating or returning to 1.0x zoom, and re-clamp when page dimensions change
+    LaunchedEffect(
+        state.viewportSizePx.width,
+        state.viewportSizePx.height,
+        pageSetup.widthPt,
+        pageSetup.heightPt,
+        targetBaseScale,
+        freePan,
+        minZoomMultiplier
+    ) {
         state.panOffsetPx = when {
             freePan -> ViewportScaleMath.clampFreePan(
                 panPx = state.panOffsetPx,

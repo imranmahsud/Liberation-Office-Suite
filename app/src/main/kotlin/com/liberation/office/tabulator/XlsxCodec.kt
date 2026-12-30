@@ -139,14 +139,20 @@ object XlsxCodec {
             val colorArgb: Int = 0xFF000000.toInt()
         )
 
+        fun isXmlFlagEnabled(el: Element?): Boolean {
+            if (el == null) return false
+            val v = XmlDomUtils.attr(el, "val")?.trim()?.lowercase()
+            return v == null || (v != "0" && v != "false" && v != "none")
+        }
+
         val fonts = XmlDomUtils.firstChildByLocalName(root, "fonts")?.let { fontsEl ->
             XmlDomUtils.childElementsByLocalName(fontsEl, "font").map { f ->
                 val name = XmlDomUtils.firstChildByLocalName(f, "name")?.let { XmlDomUtils.attr(it, "val") } ?: "Calibri"
                 val sz = XmlDomUtils.firstChildByLocalName(f, "sz")?.let { XmlDomUtils.attr(it, "val")?.toFloatOrNull() } ?: 11f
-                val b = XmlDomUtils.firstChildByLocalName(f, "b") != null
-                val i = XmlDomUtils.firstChildByLocalName(f, "i") != null
-                val u = XmlDomUtils.firstChildByLocalName(f, "u") != null
-                val s = XmlDomUtils.firstChildByLocalName(f, "strike") != null
+                val b = isXmlFlagEnabled(XmlDomUtils.firstChildByLocalName(f, "b"))
+                val i = isXmlFlagEnabled(XmlDomUtils.firstChildByLocalName(f, "i"))
+                val u = isXmlFlagEnabled(XmlDomUtils.firstChildByLocalName(f, "u"))
+                val s = isXmlFlagEnabled(XmlDomUtils.firstChildByLocalName(f, "strike"))
                 val color = XmlDomUtils.firstChildByLocalName(f, "color")?.let { parseRgbAttr(it, themeColors) } ?: 0xFF000000.toInt()
                 FontDef(name, sz, b, i, u, s, color)
             }
@@ -269,7 +275,12 @@ object XlsxCodec {
             val hex = rgb.trim()
             return try {
                 when (hex.length) {
-                    8 -> hex.toLong(16).toInt()
+                    8 -> {
+                        val raw = hex.toLong(16)
+                        val alpha = (raw ushr 24) and 0xFFL
+                        // OOXML writers such as openpyxl emit "00RRGGBB" for opaque RGB fills/fonts
+                        (if (alpha == 0L) (0xFF000000L or (raw and 0x00FFFFFFL)) else raw).toInt()
+                    }
                     6 -> (0xFF000000L or hex.toLong(16)).toInt()
                     else -> null
                 }
@@ -337,7 +348,7 @@ object XlsxCodec {
         var idx = 1
         for (sh in XmlDomUtils.childElementsByLocalName(sheetsEl, "sheet")) {
             val name = XmlDomUtils.attr(sh, "name") ?: "Sheet$idx"
-            val rId = XmlDomUtils.attr(sh, "id")
+            val rId = XmlDomUtils.relAttr(sh, "id") ?: XmlDomUtils.attr(sh, "id")
             val state = XmlDomUtils.attr(sh, "state").orEmpty()
             val isHidden = state.equals("hidden", true) || state.equals("veryHidden", true)
             val target = (rId?.let { relMap[it] }) ?: "xl/worksheets/sheet$idx.xml"
@@ -381,6 +392,19 @@ object XlsxCodec {
     ): SheetModel {
         val doc = XmlDomUtils.parse(xmlBytes)
         val root = doc.documentElement
+
+        var defaultRowHeightPt = 18.0
+        var defaultColWidthPt = 54.0
+        XmlDomUtils.firstChildByLocalName(root, "sheetFormatPr")?.let { sfp ->
+            XmlDomUtils.attr(sfp, "defaultRowHeight")?.toDoubleOrNull()?.takeIf { it > 0.0 }?.let {
+                defaultRowHeightPt = it
+            }
+            val defCol = XmlDomUtils.attr(sfp, "defaultColWidth")?.toDoubleOrNull()
+                ?: XmlDomUtils.attr(sfp, "baseColWidth")?.toDoubleOrNull()?.plus(0.84)
+            if (defCol != null && defCol > 0.0) {
+                defaultColWidthPt = UnitConv.excelColWidthToPt(defCol)
+            }
+        }
 
         val colWidths = mutableMapOf<Int, Double>()
         val hiddenCols = mutableSetOf<Int>()
@@ -513,6 +537,8 @@ object XlsxCodec {
             cells = cells,
             columnWidthsPt = colWidths,
             rowHeightsPt = rowHeights,
+            defaultColWidthPt = defaultColWidthPt,
+            defaultRowHeightPt = defaultRowHeightPt,
             mergedRanges = merges,
             frozenRows = frozenRows,
             frozenCols = frozenCols,
@@ -537,6 +563,9 @@ object XlsxCodec {
         val sb = StringBuilder()
         sb.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         sb.append("""<worksheet xmlns="$NS_MAIN" xmlns:r="$NS_REL">""")
+        if (sheet.printSetup.fitToOnePageWide) {
+            sb.append("""<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>""")
+        }
 
         sb.append("""<sheetViews><sheetView tabSelected="1" workbookViewId="0">""")
         if (sheet.frozenRows > 0 || sheet.frozenCols > 0) {
@@ -614,7 +643,8 @@ object XlsxCodec {
         )
         val paperCode = ps.preset.excelPaperSizeCode.takeIf { it > 0 } ?: 9
         val orientStr = if (ps.orientation == PageOrientation.LANDSCAPE) "landscape" else "portrait"
-        sb.append("""<pageSetup paperSize="$paperCode" orientation="$orientStr"/>""")
+        val fitAttr = if (sheet.printSetup.fitToOnePageWide) """ fitToWidth="1" fitToHeight="0"""" else ""
+        sb.append("""<pageSetup paperSize="$paperCode" orientation="$orientStr"$fitAttr/>""")
         sb.append("</worksheet>")
         return sb.toString()
     }

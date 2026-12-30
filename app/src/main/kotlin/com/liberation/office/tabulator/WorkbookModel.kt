@@ -170,20 +170,21 @@ data class SheetModel(
     fun colWidthPt(col: Int): Double = columnWidthsPt[col] ?: defaultColWidthPt
     fun rowHeightPt(row: Int): Double = rowHeightsPt[row] ?: defaultRowHeightPt
 
+    private fun hasVisibleCellContent(v: CellData): Boolean =
+        v.evaluated != CellValue.Empty || !v.formula.isNullOrBlank() || v.style.fillColorArgb != null ||
+            v.style.borders.top != BorderWeight.NONE || v.style.borders.bottom != BorderWeight.NONE ||
+            v.style.borders.left != BorderWeight.NONE || v.style.borders.right != BorderWeight.NONE
+
     fun trimmedMaxUsedRow(): Int {
-        val lastCellRow = cells.entries.lastOrNull { (_, v) ->
-            v.evaluated != CellValue.Empty || v.formula != null || v.style.fillColorArgb != null ||
-                v.style.borders.top != BorderWeight.NONE || v.style.borders.bottom != BorderWeight.NONE
-        }?.key?.row ?: 0
-        return maxOf(lastCellRow, mergedRanges.maxOfOrNull { it.endRow } ?: 0, 1)
+        val lastCellRow = cells.entries.lastOrNull { (_, v) -> hasVisibleCellContent(v) }?.key?.row ?: 0
+        val lastChartRow = charts.maxOfOrNull { it.anchorRow + 12 } ?: 0
+        return maxOf(lastCellRow, mergedRanges.maxOfOrNull { it.endRow } ?: 0, lastChartRow, 1)
     }
 
     fun trimmedMaxUsedCol(): Int {
-        val lastCellCol = cells.entries.filter { (_, v) ->
-            v.evaluated != CellValue.Empty || v.formula != null || v.style.fillColorArgb != null ||
-                v.style.borders.left != BorderWeight.NONE || v.style.borders.right != BorderWeight.NONE
-        }.maxOfOrNull { it.key.col } ?: 0
-        return maxOf(lastCellCol, mergedRanges.maxOfOrNull { it.endCol } ?: 0, 1)
+        val lastCellCol = cells.entries.filter { (_, v) -> hasVisibleCellContent(v) }.maxOfOrNull { it.key.col } ?: 0
+        val lastChartCol = charts.maxOfOrNull { it.anchorCol + 6 } ?: 0
+        return maxOf(lastCellCol, mergedRanges.maxOfOrNull { it.endCol } ?: 0, lastChartCol, 1)
     }
 
     fun maxUsedRow(): Int = maxOf(

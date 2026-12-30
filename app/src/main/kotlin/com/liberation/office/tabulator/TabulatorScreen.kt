@@ -55,11 +55,18 @@ fun TabulatorScreen(
     )
     val isContinuous = viewModel.viewMode == TabulatorViewMode.CONTINUOUS_GRID
 
+    var isEditMode by remember { mutableStateOf(false) }
+    var copySelStart by remember { mutableStateOf<CellCoord?>(null) }
+    var copySelEnd by remember { mutableStateOf<CellCoord?>(null) }
     val sheet = viewModel.workbook.activeSheet
     val pageSetup = sheet.printSetup.pageSetup
     val activeStyle = sheet.cells[viewModel.selStart]?.style ?: CellStyleSpec()
     val pages = remember(sheet) { SheetPaginator.paginateSheet(sheet) }
-    val continuousSetup = remember(sheet) { continuousSheetSetup(sheet) }
+    val continuousSetup = remember(sheet, isEditMode) { continuousSheetSetup(sheet, isEditMode) }
+    LaunchedEffect(sheet, viewModel.viewMode, viewModel.workbook.activeSheetIndex) {
+        copySelStart = null
+        copySelEnd = null
+    }
     val density = LocalDensity.current
     val shortScreenWidthDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).coerceAtLeast(320)
     val continuousScale = remember(isContinuous, viewportState.fitMode, shortScreenWidthDp, density) {
@@ -71,12 +78,16 @@ fun TabulatorScreen(
     }
     val formulaErrors = remember(viewModel.workbook) { FormulaEngine.auditWorkbookErrors(viewModel.workbook) }
 
-    var isEditMode by remember { mutableStateOf(false) }
     var isToolsExpanded by remember { mutableStateOf(false) }
     var isChromeHidden by remember { mutableStateOf(false) }
     var isRibbonExpanded by remember { mutableStateOf(true) }
     var currentPageIndex by remember { mutableIntStateOf(0) }
-    LaunchedEffect(viewModel.workbook.title, viewModel.workbook.activeSheetIndex) { currentPageIndex = 0 }
+    LaunchedEffect(viewModel.activeUri, viewModel.workbook.title, viewModel.workbook.activeSheetIndex) {
+        currentPageIndex = 0
+        viewportState.resetToFit(
+            if (viewModel.viewMode == TabulatorViewMode.CONTINUOUS_GRID) ViewportFitMode.FIT_WIDTH else viewportState.fitMode
+        )
+    }
 
     var showSheetSwitcher by remember { mutableStateOf(false) }
     var showHiddenSheets by remember { mutableStateOf(false) }
@@ -386,7 +397,7 @@ fun TabulatorScreen(
                 pageSetup = if (isContinuous) continuousSetup else pageSetup,
                 state = viewportState,
                 showRuler = isEditMode && !isContinuous && !isChromeHidden,
-                disableFlick = isContinuous,
+                disableFlick = isContinuous || copySelStart != null,
                 freePan = isContinuous,
                 baseScaleOverridePxPerPt = continuousScale,
                 minZoomMultiplier = 0.02f,
@@ -416,7 +427,35 @@ fun TabulatorScreen(
                     panOffset = panOffset,
                     framePageSetup = if (isContinuous) continuousSetup else null,
                     anchoredOrigin = isContinuous,
+                    copySelStart = copySelStart,
+                    copySelEnd = copySelEnd,
+                    onLongPressCell = { coord ->
+                        copySelStart = coord
+                        copySelEnd = coord
+                    },
+                    onDragCopyHandle = { isStart, coord ->
+                        if (isStart) copySelStart = coord else copySelEnd = coord
+                    },
                     onCellTap = { coord, extend -> viewModel.selectCell(coord, extend || rangeSelectMode) }
+                )
+            }
+
+            val cs = copySelStart
+            val ce = copySelEnd
+            if (cs != null && ce != null) {
+                SelectionActionBar(
+                    text = tabulatorSelectionText(sheet, cs, ce),
+                    accentColor = LiberationColors.TabulatorAccent,
+                    onCopied = {
+                        copySelStart = null
+                        copySelEnd = null
+                        viewModel.statusMessage = "Copied"
+                    },
+                    onDismiss = {
+                        copySelStart = null
+                        copySelEnd = null
+                    },
+                    modifier = Modifier.align(Alignment.TopCenter)
                 )
             }
 

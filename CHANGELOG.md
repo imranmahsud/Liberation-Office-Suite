@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased — PDF Reader Text Selection & Copy (2026-12-30)
+
+- **PDF text selection**: The PDF reader now supports long-press word selection on pages that contain text. Drag the blue arrows to adjust the selection, and tap **Copy** on the floating bar to copy the text. Scanned image-only PDF pages show a short "No selectable text on this page" message. PDF files remain read-only.
+
+## Unreleased — Long-Press Text Selection & Copy in Worder, Tabulator, Presenter (2026-12-30)
+
+- **Select and copy text in all three apps**: Long-press text in a document to select it, drag the blue selection arrows to grow or shrink the selection, then tap **Copy** on the floating bar to copy the text to the clipboard.
+  - **Worder**: Long-press selects the word under your finger in any paragraph. Drag the start or end arrow to adjust the selection across words, lines, or paragraphs. Copy copies the selected text with paragraph line breaks.
+  - **Tabulator**: Long-press a cell to select it. Drag the corner arrows to select a cell range. Copy copies the cells as tab-separated text (one line per row) so it pastes cleanly into spreadsheets.
+  - **Presenter**: Long-press text in a shape or table cell to select the word. Drag the arrows to adjust the selection. Copy copies the selected text.
+- Selection works in View Mode and Edit Mode. Page/slide flicks are paused while a selection is active, and double-tap zoom still works.
+- **PDF viewer**: PDF also supports long-press word selection, draggable selection arrows and **Copy**. The app reads the PDF text layer with a built-in extractor (no extra download). Pages that are scanned images with no text layer show "No selectable text on this page". PDF editing is still not supported.
+
+## Unreleased — Tabulator Full-Viewport Initial Load & Continuous Grid Rendering Fix (2026-12-29)
+
+- **Full-screen continuous loading from the start**: Fixed a coordinate-space mismatch in Tabulator Continuous View where workbooks with Excel `fitToOnePageWide` enabled (`fitToPage="1"` / `fitToWidth="1"`) shrank cell drawing by print `fitScale` while culling rows and columns against unscaled viewport coordinates—causing bottom rows and rightmost columns to stay blank until scrolled. Continuous View now renders at true `1.0x` sheet coordinates from the initial frame, resets cleanly to top-left (`A1`) on workbook/sheet open, trims trailing unused columns/rows in View Mode, and keeps wide/tall merged banners visible across all pan positions.
+- **Spreadsheet style, fill & wrapped-text fidelity**: Fixed OOXML `00RRGGBB` opaque hex color parsing (restoring `#FFA500` orange section banners and `#D9D9D9` grey table headers), parsed `<sheetFormatPr>` `defaultRowHeight` / `defaultColWidth`, suppressed the inactive selection box when Edit Mode is off, added vertical centering and multi-line fit for tight wrapped cells, and applied API-28 bold synthesis for single-weight OEM system fonts.
+
 ## v1.1.1 — Native OOXML Chart Rendering, Slide Order & Presenter Fidelity Fixes (2026-12-29)
 
 - **Native OOXML chart rendering (`PptxChartEngine`)**: Replaced `[Chart]` placeholder cards in Presenter with vector rendering of DrawingML `<c:chartSpace>` charts, including horizontal and vertical bar/column charts (`clustered`, `stacked`, `percentStacked`), pie, doughnut (`holeSize`), line, area, scatter, and combo plots. Supports `<c:orientation val="maxMin"/>` axis reversal, category/value axis visibility and tick marks, legends, theme and `colors*.xml` palettes, embedded `.xlsx` fallback when caches are absent, per-point `<c:dLbl>` / `<c:dPt>` overrides, and Excel/OOXML number format codes (including zero-suppressing `;;;` formats).

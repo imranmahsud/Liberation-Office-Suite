@@ -631,13 +631,31 @@ class TabulatorViewModel : ViewModel() {
     }
 }
 
+fun continuousMaxRow(sheet: SheetModel, isEditMode: Boolean = false): Int {
+    val hasContent = sheet.cells.isNotEmpty() || sheet.mergedRanges.isNotEmpty() || sheet.charts.isNotEmpty()
+    return when {
+        !hasContent -> sheet.maxUsedRow()
+        isEditMode -> maxOf(sheet.trimmedMaxUsedRow() + 10, sheet.maxUsedRow())
+        else -> sheet.trimmedMaxUsedRow()
+    }
+}
+
+fun continuousMaxCol(sheet: SheetModel, isEditMode: Boolean = false): Int {
+    val hasContent = sheet.cells.isNotEmpty() || sheet.mergedRanges.isNotEmpty() || sheet.charts.isNotEmpty()
+    return when {
+        !hasContent -> sheet.maxUsedCol()
+        isEditMode -> maxOf(sheet.trimmedMaxUsedCol() + 4, sheet.maxUsedCol())
+        else -> sheet.trimmedMaxUsedCol()
+    }
+}
+
 /**
  * Virtual frame for continuous (non-A4) viewing: covers every used column and row,
  * so the shared viewport can fit-width scale and scroll the whole sheet.
  */
-fun continuousSheetSetup(sheet: SheetModel): PageSetupSpec {
-    val maxRow = sheet.maxUsedRow()
-    val maxCol = sheet.maxUsedCol()
+fun continuousSheetSetup(sheet: SheetModel, isEditMode: Boolean = false): PageSetupSpec {
+    val maxRow = continuousMaxRow(sheet, isEditMode)
+    val maxCol = continuousMaxCol(sheet, isEditMode)
     val totalW = (0..maxCol).sumOf {
         if (it in sheet.hiddenCols) 0.0 else sheet.colWidthPt(it)
     }.coerceAtLeast(1.0)

@@ -59,8 +59,11 @@ fun PresenterScreen(
     val deck = viewModel.deck
     val slide = deck.activeSlide
     val selectedEl = viewModel.selectedElement()
+    val slideTextCache = remember(slide) { SlideTextLayoutCache() }
 
     var isEditMode by remember { mutableStateOf(false) }
+    var textSelection by remember { mutableStateOf<SlideTextSelection?>(null) }
+    LaunchedEffect(slide.id) { textSelection = null }
     var isToolsExpanded by remember { mutableStateOf(false) }
     var isChromeHidden by remember { mutableStateOf(false) }
     var showFileName by remember { mutableStateOf(false) }
@@ -380,7 +383,7 @@ fun PresenterScreen(
                     pageSetup = deck.slideSetup,
                     state = viewportState,
                     showRuler = false,
-                    disableFlick = isEditMode && viewModel.selectedElementId != null,
+                    disableFlick = (isEditMode && viewModel.selectedElementId != null) || textSelection != null,
                     nightCanvasMode = nightCanvas,
                     onFlickPrevious = {
                         viewportState.resetToFit(viewportState.fitMode)
@@ -411,8 +414,33 @@ fun PresenterScreen(
                             if (isEditMode && viewModel.selectedElementId != null) {
                                 viewModel.moveSelectedElement(dx, dy)
                             }
+                        },
+                        textSelection = textSelection,
+                        textLayoutCache = slideTextCache,
+                        onStartTextSelection = { sel ->
+                            textSelection = sel
+                        },
+                        onDragTextSelection = { sel ->
+                            val next = sel.ordered()
+                            textSelection = next.takeIf { !it.isEmpty() }
                         }
                     )
+
+                    textSelection?.let { sel ->
+                        val copied = slideTextCache.textForSelection(sel)
+                        if (copied.isNotEmpty()) {
+                            SelectionActionBar(
+                                text = copied,
+                                accentColor = LiberationColors.PresenterAccent,
+                                onCopied = {
+                                    textSelection = null
+                                    viewModel.statusMessage = "Copied"
+                                },
+                                onDismiss = { textSelection = null },
+                                modifier = Modifier.align(Alignment.TopCenter)
+                            )
+                        }
+                    }
                 }
 
                 if (isChromeHidden) {

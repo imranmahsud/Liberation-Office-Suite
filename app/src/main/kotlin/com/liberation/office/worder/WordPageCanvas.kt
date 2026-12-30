@@ -1,6 +1,9 @@
 package com.liberation.office.worder
 
 import com.liberation.office.core.DocumentBitmapCache
+import com.liberation.office.core.TextSelectionPainter
+import com.liberation.office.core.detectLongPressOnly
+import com.liberation.office.core.expandWordBounds
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
@@ -8,13 +11,52 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import androidx.compose.foundation.Canvas as ComposeCanvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.dp
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+/** Ordered-anchor text selection inside Worder paragraphs (block index + char offset). */
+data class WordTextSelection(
+    val anchorBlock: Int,
+    val anchorChar: Int,
+    val focusBlock: Int,
+    val focusChar: Int
+) {
+    fun ordered(): WordTextSelection {
+        val anchorFirst = anchorBlock < focusBlock ||
+            (anchorBlock == focusBlock && anchorChar <= focusChar)
+        return if (anchorFirst) this else WordTextSelection(focusBlock, focusChar, anchorBlock, anchorChar)
+    }
+
+    fun isEmpty(): Boolean = anchorBlock == focusBlock && anchorChar == focusChar
+}
+
+/** Plain text covered by a Worder selection (paragraphs joined by newlines). */
+fun wordSelectionText(doc: WordDocumentModel, selection: WordTextSelection): String {
+    val os = selection.ordered()
+    val sb = StringBuilder()
+    for (b in os.anchorBlock..os.focusBlock) {
+        val block = doc.blocks.getOrNull(b) as? BlockElement.ParagraphBlock ?: continue
+        val txt = block.fullText()
+        val s = (if (b == os.anchorBlock) os.anchorChar else 0).coerceIn(0, txt.length)
+        val e = (if (b == os.focusBlock) os.focusChar else txt.length).coerceIn(s, txt.length)
+        if (b > os.anchorBlock) sb.append('\n')
+        if (e > s) sb.append(txt.substring(s, e))
+    }
+    return sb.toString()
+}
 
 object WordPdfRenderer {
 
@@ -25,7 +67,8 @@ object WordPdfRenderer {
         originXPt: Float = 0f,
         originYPt: Float = 0f,
         caret: CaretPosition? = null,
-        showFormattingMarks: Boolean = false
+        showFormattingMarks: Boolean = false,
+        selection: WordTextSelection? = null
     ) {
         val ps = doc.pageSetup
         val bgPaint = Paint().apply { color = Color.WHITE; style = Paint.Style.FILL }
@@ -75,6 +118,11 @@ object WordPdfRenderer {
             color = Color.rgb(37, 99, 235)
             strokeWidth = 1.6f
         }
+        val selectionPaint = Paint().apply {
+            color = TextSelectionPainter.HIGHLIGHT_ARGB
+            style = Paint.Style.FILL
+        }
+        val orderedSelection = selection?.ordered()
 
         for (el in page.elements) {
             when (el) {
@@ -96,6 +144,24 @@ object WordPdfRenderer {
                                 originYPt + el.yPt + el.heightPt * 0.9f,
                                 hlPaint
                             )
+                        }
+                        if (orderedSelection != null && el.blockIndex in orderedSelection.anchorBlock..orderedSelection.focusBlock) {
+                            val selStart = if (el.blockIndex == orderedSelection.anchorBlock) orderedSelection.anchorChar else 0
+                            val selEnd = if (el.blockIndex == orderedSelection.focusBlock) orderedSelection.focusChar else Int.MAX_VALUE
+                            val a = max(seg.startCharOffset, selStart)
+                            val b = min(seg.endCharOffset, selEnd)
+                            if (b > a) {
+                                val denom = (seg.endCharOffset - seg.startCharOffset).coerceAtLeast(1).toFloat()
+                                val x1 = seg.xPt + seg.widthPt * ((a - seg.startCharOffset).toFloat() / denom).coerceIn(0f, 1f)
+                                val x2 = seg.xPt + seg.widthPt * ((b - seg.startCharOffset).toFloat() / denom).coerceIn(0f, 1f)
+                                canvas.drawRect(
+                                    originXPt + x1,
+                                    originYPt + el.yPt,
+                                    originXPt + max(x1, x2),
+                                    originYPt + el.yPt + el.heightPt * 0.92f,
+                                    selectionPaint
+                                )
+                            }
                         }
                         configurePaint(textPaint, r)
                         val yShift = when {
@@ -227,7 +293,10 @@ fun WordPageCanvas(
     pxPerPt: Float,
     panOffset: Offset,
     onCaretTap: (CaretPosition) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    selection: WordTextSelection? = null,
+    onStartSelection: (blockIndex: Int, startChar: Int, endChar: Int) -> Unit = { _, _, _ -> },
+    onDragSelection: (anchorBlock: Int, anchorChar: Int, focusBlock: Int, focusChar: Int) -> Unit = { _, _, _, _ -> }
 ) {
     val pageGapPt = 22f
     val safeIdx = currentPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
@@ -238,29 +307,110 @@ fun WordPageCanvas(
         listOfNotNull(pages.getOrNull(safeIdx))
     }
 
+    val currentDoc by rememberUpdatedState(doc)
+    val currentPages by rememberUpdatedState(pages)
+    val currentVisiblePages by rememberUpdatedState(visiblePages)
+    val currentPxPerPt by rememberUpdatedState(pxPerPt)
+    val currentPanOffset by rememberUpdatedState(panOffset)
+    val currentSelection by rememberUpdatedState(selection)
+    val currentOnCaretTap by rememberUpdatedState(onCaretTap)
+    val currentOnStartSelection by rememberUpdatedState(onStartSelection)
+    val currentOnDragSelection by rememberUpdatedState(onDragSelection)
+
+    fun startSelectionAt(tap: Offset, viewportW: Float, viewportH: Float) {
+        val hit = hitTestWordPages(
+            doc = currentDoc,
+            visiblePages = currentVisiblePages,
+            tapX = tap.x,
+            tapY = tap.y,
+            viewportWidthPx = viewportW,
+            viewportHeightPx = viewportH,
+            pxPerPt = currentPxPerPt,
+            panOffset = currentPanOffset,
+            pageGapPt = pageGapPt
+        ) ?: return
+        val para = currentDoc.blocks.getOrNull(hit.blockIndex) as? BlockElement.ParagraphBlock ?: return
+        val txt = para.fullText()
+        if (txt.isEmpty()) return
+        val (s, e) = expandWordBounds(txt, hit.charOffset)
+        if (e > s) currentOnStartSelection(hit.blockIndex, s, e)
+    }
+
     ComposeCanvas(
         modifier = modifier
             .fillMaxSize()
-            .then(
+            .pointerInput(isEditMode) {
                 if (isEditMode) {
-                    Modifier.pointerInput(doc, visiblePages, pxPerPt, panOffset, twoPageSpread) {
-                        detectTapGestures { tap ->
+                    detectTapGestures(
+                        onTap = { tap ->
                             val hit = hitTestWordPages(
-                                doc = doc,
-                                visiblePages = visiblePages,
+                                doc = currentDoc,
+                                visiblePages = currentVisiblePages,
                                 tapX = tap.x,
                                 tapY = tap.y,
                                 viewportWidthPx = size.width.toFloat(),
                                 viewportHeightPx = size.height.toFloat(),
-                                pxPerPt = pxPerPt,
-                                panOffset = panOffset,
+                                pxPerPt = currentPxPerPt,
+                                panOffset = currentPanOffset,
                                 pageGapPt = pageGapPt
                             )
-                            if (hit != null) onCaretTap(hit)
+                            if (hit != null) currentOnCaretTap(hit)
+                        },
+                        onLongPress = { tap ->
+                            startSelectionAt(tap, size.width.toFloat(), size.height.toFloat())
+                        }
+                    )
+                } else {
+                    detectLongPressOnly { tap ->
+                        startSelectionAt(tap, size.width.toFloat(), size.height.toFloat())
+                    }
+                }
+            }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val sel = currentSelection?.ordered()?.takeIf { !it.isEmpty() } ?: return@awaitEachGesture
+                    val radiusPx = 9.dp.toPx()
+                    val vw = size.width.toFloat()
+                    val vh = size.height.toFloat()
+                    val startAnchor = wordSelectionEndpointScreenPt(
+                        currentDoc, currentVisiblePages, sel, true, vw, vh, currentPxPerPt, currentPanOffset, pageGapPt
+                    )
+                    val endAnchor = wordSelectionEndpointScreenPt(
+                        currentDoc, currentVisiblePages, sel, false, vw, vh, currentPxPerPt, currentPanOffset, pageGapPt
+                    )
+                    val hitStart = startAnchor != null && TextSelectionPainter.isHandleHit(down.position, startAnchor, radiusPx, -1)
+                    val hitEnd = endAnchor != null && TextSelectionPainter.isHandleHit(down.position, endAnchor, radiusPx, 1)
+                    if (!hitStart && !hitEnd) return@awaitEachGesture
+                    val grabbedStart = if (hitStart && hitEnd) {
+                        (down.position - startAnchor!!).getDistance() <= (down.position - endAnchor!!).getDistance()
+                    } else hitStart
+                    down.consume()
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        change.consume()
+                        val hit = hitTestWordPages(
+                            doc = currentDoc,
+                            visiblePages = currentVisiblePages,
+                            tapX = change.position.x,
+                            tapY = change.position.y,
+                            viewportWidthPx = vw,
+                            viewportHeightPx = vh,
+                            pxPerPt = currentPxPerPt,
+                            panOffset = currentPanOffset,
+                            pageGapPt = pageGapPt
+                        ) ?: continue
+                        val cur = currentSelection?.ordered() ?: continue
+                        if (grabbedStart) {
+                            currentOnDragSelection(hit.blockIndex, hit.charOffset, cur.focusBlock, cur.focusChar)
+                        } else {
+                            currentOnDragSelection(cur.anchorBlock, cur.anchorChar, hit.blockIndex, hit.charOffset)
                         }
                     }
-                } else Modifier
-            )
+                }
+            }
     ) {
         val canvas = drawContext.canvas.nativeCanvas
         val ps = doc.pageSetup
@@ -297,7 +447,8 @@ fun WordPageCanvas(
                 originXPt = px,
                 originYPt = py,
                 caret = if (isEditMode) caret else null,
-                showFormattingMarks = showFormattingMarks
+                showFormattingMarks = showFormattingMarks,
+                selection = selection
             )
             val m = ps.margins
             canvas.drawRect(
@@ -310,6 +461,20 @@ fun WordPageCanvas(
         }
 
         canvas.restore()
+
+        // Draw selection arrow handles in screen space (constant size at any zoom)
+        val orderedSel = selection?.ordered()?.takeIf { !it.isEmpty() }
+        if (orderedSel != null) {
+            val radiusPx = 9.dp.toPx()
+            val startAnchor = wordSelectionEndpointScreenPt(
+                doc, visiblePages, orderedSel, true, size.width, size.height, pxPerPt, panOffset, pageGapPt
+            )
+            val endAnchor = wordSelectionEndpointScreenPt(
+                doc, visiblePages, orderedSel, false, size.width, size.height, pxPerPt, panOffset, pageGapPt
+            )
+            if (startAnchor != null) TextSelectionPainter.drawHandle(canvas, startAnchor, radiusPx, stemDirection = -1)
+            if (endAnchor != null) TextSelectionPainter.drawHandle(canvas, endAnchor, radiusPx, stemDirection = 1)
+        }
     }
 }
 
@@ -353,4 +518,66 @@ private fun hitTestWordPages(
         }
     }
     return null
+}
+
+private fun lineXAtChar(line: PageElementLayout.LineLayout, charOffset: Int): Float {
+    val segs = line.segments
+    if (segs.isEmpty()) return line.xStartPt
+    if (charOffset <= segs.first().startCharOffset) return segs.first().xPt
+    for (seg in segs) {
+        if (charOffset <= seg.endCharOffset) {
+            val denom = (seg.endCharOffset - seg.startCharOffset).coerceAtLeast(1).toFloat()
+            val ratio = ((charOffset - seg.startCharOffset).toFloat() / denom).coerceIn(0f, 1f)
+            return seg.xPt + seg.widthPt * ratio
+        }
+    }
+    val last = segs.last()
+    return last.xPt + last.widthPt
+}
+
+/** Finds the page-space (spread) point for the start/end of a word selection, or null if the page is not visible. */
+private fun wordSelectionEndpointSpreadPt(
+    doc: WordDocumentModel,
+    visiblePages: List<PaginatedPage>,
+    selection: WordTextSelection,
+    isStart: Boolean,
+    pageGapPt: Float
+): Offset? {
+    val os = selection.ordered()
+    val targetBlock = if (isStart) os.anchorBlock else os.focusBlock
+    val targetChar = if (isStart) os.anchorChar else os.focusChar
+    val ps = doc.pageSetup
+    val pageW = ps.widthPt.toFloat()
+    visiblePages.forEachIndexed { col, page ->
+        val lines = page.elements.filterIsInstance<PageElementLayout.LineLayout>()
+            .filter { it.blockIndex == targetBlock && targetChar >= it.startCharOffset && targetChar <= it.endCharOffset }
+        if (lines.isNotEmpty()) {
+            // Prefer the line where the char is strictly inside; otherwise take the last matching line.
+            val line = lines.firstOrNull { targetChar < it.endCharOffset } ?: lines.last()
+            val x = lineXAtChar(line, targetChar)
+            return Offset(col * (pageW + pageGapPt) + x, line.yPt + line.heightPt)
+        }
+    }
+    return null
+}
+
+private fun wordSelectionEndpointScreenPt(
+    doc: WordDocumentModel,
+    visiblePages: List<PaginatedPage>,
+    selection: WordTextSelection,
+    isStart: Boolean,
+    viewportWidthPx: Float,
+    viewportHeightPx: Float,
+    pxPerPt: Float,
+    panOffset: Offset,
+    pageGapPt: Float
+): Offset? {
+    val ps = doc.pageSetup
+    val pageW = ps.widthPt.toFloat()
+    val pageH = ps.heightPt.toFloat()
+    val totalSpreadW = if (visiblePages.size > 1) pageW * 2f + pageGapPt else pageW
+    val leftOffsetPx = (viewportWidthPx - totalSpreadW * pxPerPt) / 2f + panOffset.x
+    val topOffsetPx = (viewportHeightPx - pageH * pxPerPt) / 2f + panOffset.y
+    val pt = wordSelectionEndpointSpreadPt(doc, visiblePages, selection, isStart, pageGapPt) ?: return null
+    return Offset(leftOffsetPx + pt.x * pxPerPt, topOffsetPx + pt.y * pxPerPt)
 }
